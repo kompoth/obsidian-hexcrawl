@@ -22,8 +22,11 @@ npm run format:check     # prettier --check .
 ```
 
 `pre-commit install` wires typecheck/lint/format-check as pre-commit hooks (same checks as CI in
-`.github/workflows/ci.yml`). Never bypass these with `--no-verify`; fix the reported issue and
-recommit. `main.js` is the esbuild output — never hand-edit it, and it's excluded from lint/prettier.
+`.github/workflows/ci.yml`) plus a commit-msg hook enforcing Conventional Commits
+(`scripts/check-commit-msg.mjs`), which `scripts/generate-release-notes.mjs` parses into release
+notes — write commit subjects as `type(scope)?: description` (e.g. `fix: handle empty input`).
+Never bypass these with `--no-verify`; fix the reported issue and recommit. `main.js` is the
+esbuild output — never hand-edit it, and it's excluded from lint/prettier.
 
 Releases: `npm run version` bumps `manifest.json`/`versions.json` (this is the standard
 `npm version` hook, so it's invoked by `npm version <bump>`, not run directly); pushing a tag

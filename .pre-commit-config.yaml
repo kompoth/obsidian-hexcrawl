@@ -1,3 +1,5 @@
+default_install_hook_types: [pre-commit, commit-msg]
+
 repos:
   - repo: local
     hooks:
@@ -18,3 +20,9 @@ repos:
         entry: npm run format:check
         language: system
         pass_filenames: false
+
+      - id: conventional-commit-message
+        name: conventional commit message
+        entry: node scripts/check-commit-msg.mjs
+        language: system
+        stages: [commit-msg]
