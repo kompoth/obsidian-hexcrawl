@@ -103,7 +103,7 @@ interface ToolbarHooks {
 	/** Called right after the active tool changes (including to null), before the new drawer is populated. */
 	onToolChange: (kind: ToolKind | null) => void;
 	/** Called right after the drawer selection changes (including to null, e.g. on tool switch
-	 *  or Exit) — lets the Icon/GM Icon layers know when Move is (de)selected. */
+	 *  or Close) — lets the Icon/GM Icon layers know when Move is (de)selected. */
 	onDrawerSelectionChange: (selection: DrawerSelection | null) => void;
 	/** Delegate for populating the Path tool's own drawer content. */
 	populatePathDrawer: (scrollEl: HTMLElement) => void;
@@ -203,7 +203,7 @@ export class Toolbar {
 	}
 
 	/** Turns off whichever tool is active and hides the drawer — shared by a tool button
-	 *  toggling itself off and by the drawer's own "Exit" item. */
+	 *  toggling itself off and by the drawer's own "Close" item. */
 	private deactivate(): void {
 		for (const btn of this.buttons) {
 			btn.removeClass("is-active");
@@ -213,7 +213,7 @@ export class Toolbar {
 		this._activeTool = null;
 		this.setDrawerSelection(null);
 		this.hooks.onToolChange(null);
-		// Hiding the drawer blurs a focused item inside it (e.g. this "Exit" click itself)
+		// Hiding the drawer blurs a focused item inside it (e.g. this "Close" click itself)
 		// out to <body> — reclaim focus so the map's undo/redo shortcut keeps working.
 		this.clipEl?.focus();
 	}
@@ -259,10 +259,10 @@ export class Toolbar {
 
 	/** Returns to default mode without undoing any already-completed edits. */
 	private addExitItem(scrollEl: HTMLElement): void {
-		const { previewEl } = createDrawerItem(scrollEl, "Exit", () =>
+		const { previewEl } = createDrawerItem(scrollEl, "Close", () =>
 			this.deactivate(),
 		);
-		setIcon(previewEl, "log-out");
+		setIcon(previewEl, "x");
 		previewEl.addClass("is-danger");
 	}
 
