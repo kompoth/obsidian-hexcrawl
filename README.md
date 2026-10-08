@@ -20,7 +20,7 @@ Turn a folder of notes into a fully interactive, easily editable hex map. Drop a
 - **Editing toolbar** — fill terrain, place icons, draw paths directly on the map, and more.
 - **Customizable visuals** — load third-party icon packs of your choice, define various terrain palettes, configure as many path types as you need.
 
-  A couple of great similar plugins exist for Obsidian too: [Hexmap World Creator](https://github.com/sbuffkin/hexmaker), [Hex Cartographer](https://github.com/taroslord/Hex-Cartographer), [Text Mapper](https://github.com/modality/obsidian-text-mapper). They're more mature, and may fit your use case better. However, Hexcrawl aims to stand out by focusing on flexibility of use and visuals, keeping things simple and staying close to Obsidian's own primitives.
+  A couple of great Obsidian plugins exist already: [Hexmap World Creator](https://github.com/sbuffkin/hexmaker), [Hex Cartographer](https://github.com/taroslord/Hex-Cartographer), [Text Mapper](https://github.com/modality/obsidian-text-mapper). They're more mature, and may fit your use case better. However, Hexcrawl aims to stand out by focusing on flexibility of use and visuals, keeping things simple and staying close to Obsidian's own primitives.
 
 ## Quick start
 
