@@ -38,7 +38,8 @@ triggers `.github/workflows/release.yml`, which builds and asserts the tag match
 - After any source change, rebuild (`npm run dev` or `npm run build`) so `main.js` stays
   up-to-date — the user runs the plugin from that compiled output, not the TypeScript source.
 - Run `npm run format` (or `format:check`) on changed files before considering a change done.
-- Keep comments compact — state the non-obvious reason in one line, not a paragraph.
+- Comments: one line, max. State the non-obvious reason only — no paragraphs, no multi-line
+  `/** ... */` blocks walking through rationale, alternatives tried, or how a fix works.
 - Tighten any existing comment you touch that over-explains.
 
 ## Architecture
