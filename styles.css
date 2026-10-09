@@ -15,15 +15,27 @@
 	outline: none;
 }
 
-.hexcrawl-clip.hexcrawl-dragging {
-	cursor: grabbing;
-}
-
 .hexcrawl-viewport {
 	position: absolute;
 	top: 0;
 	left: 0;
 	transform-origin: 0 0;
+	/* Layout/paint boundary so pan/zoom's transform stays a compositor-only operation. */
+	contain: layout;
+	will-change: transform;
+}
+
+/* Shown only while panning; absorbs hover/cursor hit-testing instead of the grid below. */
+.hexcrawl-drag-overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	pointer-events: none;
+	cursor: grabbing;
+}
+
+.hexcrawl-drag-overlay.hexcrawl-drag-active {
+	pointer-events: auto;
 }
 
 .hexcrawl-layer-terrain,
