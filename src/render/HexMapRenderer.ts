@@ -19,6 +19,7 @@ import { createDrawerToggleItem, Toolbar } from "./Toolbar";
 import type { DrawerSelection, ToolKind } from "./Toolbar";
 import { PathTool } from "./PathTool";
 import { BorderTool } from "./BorderTool";
+import { TokensTool } from "./TokensTool";
 import { TerrainLayer } from "./TerrainLayer";
 import { IconsLayer } from "./IconsLayer";
 import { GmIconsLayer } from "./GmIconsLayer";
@@ -76,6 +77,7 @@ export class HexMapRenderer {
 	private toolbar: Toolbar;
 	private pathTool: PathTool;
 	private borderTool: BorderTool;
+	private tokensTool: TokensTool;
 	private terrainLayer: TerrainLayer;
 	private iconsLayer: IconsLayer;
 	private gmIconsLayer: GmIconsLayer;
@@ -91,6 +93,7 @@ export class HexMapRenderer {
 			onToolChange: () => {
 				this.pathTool.reset();
 				this.borderTool.reset();
+				this.tokensTool.reset();
 			},
 			onDrawerSelectionChange: (selection) => {
 				const moveActive = !!selection && "move" in selection;
@@ -100,10 +103,17 @@ export class HexMapRenderer {
 				this.gmIconsLayer.setDragEnabled(
 					moveActive && this.toolbar.activeTool === "gm-icon",
 				);
+				const eraseActive =
+					!!selection && "erase" in selection && selection.erase;
+				this.tokensTool.setEraseEnabled(
+					eraseActive && this.toolbar.activeTool === "token",
+				);
 			},
 			populatePathDrawer: (scrollEl) => this.pathTool.populateDrawer(scrollEl),
 			populateBorderDrawer: (scrollEl) =>
 				this.borderTool.populateDrawer(scrollEl),
+			populateTokenDrawer: (scrollEl) =>
+				this.tokensTool.populateDrawer(scrollEl),
 			populateLayersDrawer: (scrollEl) => this.populateLayersDrawer(scrollEl),
 		});
 		this.pathTool = new PathTool(
@@ -113,6 +123,12 @@ export class HexMapRenderer {
 			this.undoManager,
 		);
 		this.borderTool = new BorderTool(
+			app,
+			params,
+			() => this.toolbar.refreshDrawer(),
+			this.undoManager,
+		);
+		this.tokensTool = new TokensTool(
 			app,
 			params,
 			() => this.toolbar.refreshDrawer(),
@@ -163,6 +179,7 @@ export class HexMapRenderer {
 			showCoords,
 			pathsFolder,
 			bordersFolder,
+			tokensFolder,
 		} = this.params;
 		const pathsFolderObj = pathsFolder
 			? this.app.vault.getAbstractFileByPath(normalizePath(pathsFolder))
@@ -175,6 +192,12 @@ export class HexMapRenderer {
 			: undefined;
 		this.borderTool.load(
 			bordersFolderObj instanceof TFolder ? bordersFolderObj : null,
+		);
+		const tokensFolderObj = tokensFolder
+			? this.app.vault.getAbstractFileByPath(normalizePath(tokensFolder))
+			: undefined;
+		this.tokensTool.load(
+			tokensFolderObj instanceof TFolder ? tokensFolderObj : null,
 		);
 
 		const clipEl = this.container.createDiv({
@@ -196,8 +219,9 @@ export class HexMapRenderer {
 		viewportEl.style.height = `${totalSize.height}px`;
 
 		// Stacking order, bottom to top: terrain colors, then borders, then paths, then icons,
-		// then GM icons — each renders after the last (and so on top of it) so nothing crossing
-		// a hex ever paints over what's above it. GM icons are topmost, above everything.
+		// then GM icons, then tokens — each renders after the last (and so on top of it) so
+		// nothing crossing a hex ever paints over what's above it. Tokens are topmost, above
+		// everything including the border-editing overlay.
 		this.terrainLayer.mount(viewportEl);
 		this.terrainLayer.render(this.hexNotes, gutter);
 
@@ -218,6 +242,9 @@ export class HexMapRenderer {
 		// Mounted last so its editing-only affordances (add-edge dots, end-removal hitareas)
 		// always paint on top of paths/icons, regardless of where on the grid they fall.
 		this.borderTool.mountOverlay(viewportEl, totalSize);
+
+		// Tokens mount after everything else, including the border overlay, per the spec.
+		this.tokensTool.mount(viewportEl, gutter, totalSize);
 
 		if (showCoords)
 			this.renderAxisLabels(
@@ -304,6 +331,7 @@ export class HexMapRenderer {
 			this.pathTool,
 			this.iconsLayer,
 			this.gmIconsLayer,
+			this.tokensTool,
 		] as const;
 		const labels = [
 			"Terrain",
@@ -311,6 +339,7 @@ export class HexMapRenderer {
 			"Paths",
 			"Icons",
 			"GM Icons",
+			"Tokens",
 		] as const;
 		layers.forEach((layer, i) => {
 			createDrawerToggleItem(
@@ -343,6 +372,11 @@ export class HexMapRenderer {
 
 		if (activeTool === "border") {
 			this.borderTool.handleClick(hit, { x: e.clientX, y: e.clientY });
+			return;
+		}
+
+		if (activeTool === "token") {
+			this.tokensTool.handleClick(hit);
 			return;
 		}
 
@@ -433,7 +467,7 @@ export class HexMapRenderer {
 	private async runTool(
 		q: number,
 		r: number,
-		activeTool: Exclude<ToolKind, "path" | "border">,
+		activeTool: Exclude<ToolKind, "path" | "border" | "token">,
 		selection: DrawerSelection | null,
 	): Promise<void> {
 		if (!selection) return;

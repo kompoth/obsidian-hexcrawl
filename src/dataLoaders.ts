@@ -5,6 +5,7 @@ import type {
 	HexOrientation,
 	PathData,
 	StaggerOffset,
+	TokenData,
 } from "./types";
 import { BUNDLED_ICONS } from "./bundledIcons";
 import { hexKey } from "./render/hexGeometry";
@@ -13,6 +14,7 @@ import {
 	parseBorderFrontmatter,
 	parseHexNoteFrontmatter,
 	parsePathFrontmatter,
+	parseTokenFrontmatter,
 } from "./frontmatter";
 
 /** Logs a border validation/write failure to the console, plus a user-visible Notice —
@@ -57,6 +59,20 @@ export function loadPaths(app: App, folder: TFolder): PathData[] {
 		paths.push({ file: child, name: child.basename, ...parsed });
 	}
 	return paths;
+}
+
+/** Every `.md` note in a folder is a token note — unlike hex/path notes, frontmatter is entirely
+ *  optional (an unplaced token with no image yet is still a valid token). */
+export function loadTokens(app: App, folder: TFolder): TokenData[] {
+	const tokens: TokenData[] = [];
+	for (const child of folder.children) {
+		if (!(child instanceof TFile) || child.extension !== "md") continue;
+		const frontmatter =
+			app.metadataCache.getFileCache(child)?.frontmatter ?? {};
+		const parsed = parseTokenFrontmatter(frontmatter);
+		tokens.push({ file: child, name: child.basename, ...parsed });
+	}
+	return tokens;
 }
 
 /**
@@ -163,4 +179,25 @@ export async function resolveIcons(
 	iconsFolder: string | undefined,
 ): Promise<Map<string, string>> {
 	return iconsFolder ? loadIcons(app, iconsFolder) : BUNDLED_ICONS;
+}
+
+/**
+ * Resolves a token's `token-image` (a vault-relative path to an arbitrary file) to a displayable
+ * `<img src>`, or null if the file doesn't exist — same adapter-based, mtime-busted technique as
+ * loadIcons, but for one path instead of scanning a folder.
+ */
+export async function resolveTokenImageSrc(
+	app: App,
+	path: string,
+): Promise<string | null> {
+	const normalized = normalizePath(path);
+	let stat;
+	try {
+		stat = await app.vault.adapter.stat(normalized);
+	} catch {
+		return null;
+	}
+	if (!stat) return null;
+	const resourcePath = app.vault.adapter.getResourcePath(normalized);
+	return `${resourcePath}${resourcePath.includes("?") ? "&" : "?"}hexcrawl-mtime=${stat.mtime}`;
 }

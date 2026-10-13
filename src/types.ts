@@ -63,6 +63,8 @@ export interface HexcrawlBlockParams {
 	pathsFolder?: string;
 	/** Vault-relative path to the folder containing border notes. */
 	bordersFolder?: string;
+	/** Vault-relative path to the folder containing token notes. */
+	tokensFolder?: string;
 	palette?: Palette;
 	/** How hex-gm-icon is rendered on its own visibility layer, above everything else. */
 	gmIconMode: GmIconMode;
@@ -107,4 +109,17 @@ export interface BorderData {
 	type?: string;
 	/** Head-to-tail pairs of neighboring hexes from border-hexes; each pair's shared edge is one segment. */
 	pairs: [HexCoord, HexCoord][];
+}
+
+export interface TokenData {
+	/** The note this token came from — a live TFile rather than a path string, so it stays valid
+	 *  across an external rename/move. */
+	file: TFile;
+	name: string;
+	/** token-image frontmatter value: a vault-relative path to the token's image, resolved to a
+	 *  displayable src by resolveTokenImageSrc. A placeholder renders when unset or unresolvable. */
+	image?: string;
+	/** hex-q/hex-r frontmatter — absent means the token hasn't been placed on the grid yet. */
+	q?: number;
+	r?: number;
 }

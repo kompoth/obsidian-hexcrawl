@@ -4,7 +4,14 @@ import { resolveIcons } from "../dataLoaders";
 import { resolveIconsFolder } from "../palette";
 
 export type ToolKind =
-	"brush" | "bucket" | "icon" | "gm-icon" | "path" | "border" | "layers";
+	| "brush"
+	| "bucket"
+	| "icon"
+	| "gm-icon"
+	| "path"
+	| "border"
+	| "token"
+	| "layers";
 
 /** What's currently picked in the drawer: the eraser, a named palette/icon value, or (Icon/GM
  *  Icon tools only) Move — while selected, icons become draggable to another hex. */
@@ -19,6 +26,7 @@ const TOOLS: { kind: ToolKind; icon: string; label: string }[] = [
 	{ kind: "gm-icon", icon: "hat-glasses", label: "GM Icon" },
 	{ kind: "path", icon: "route", label: "Path" },
 	{ kind: "border", icon: "fence", label: "Border" },
+	{ kind: "token", icon: "user-round", label: "Token" },
 	{ kind: "layers", icon: "layers", label: "Layers" },
 ];
 
@@ -109,6 +117,8 @@ interface ToolbarHooks {
 	populatePathDrawer: (scrollEl: HTMLElement) => void;
 	/** Delegate for populating the Border tool's own drawer content. */
 	populateBorderDrawer: (scrollEl: HTMLElement) => void;
+	/** Delegate for populating the Token tool's own drawer content. */
+	populateTokenDrawer: (scrollEl: HTMLElement) => void;
 	/** Delegate for populating the Layers tool's own drawer content. */
 	populateLayersDrawer: (scrollEl: HTMLElement) => void;
 }
@@ -233,7 +243,12 @@ export class Toolbar {
 		// Added first, not after the tool-specific items, so its position doesn't depend on
 		// the async terrain/icon populates below resolving before or after this runs.
 		this.addExitItem(scrollEl);
-		if (kind === "brush" || kind === "icon" || kind === "gm-icon")
+		if (
+			kind === "brush" ||
+			kind === "icon" ||
+			kind === "gm-icon" ||
+			kind === "token"
+		)
 			this.addEraserItem(scrollEl);
 		if (kind === "icon" || kind === "gm-icon") this.addMoveItem(scrollEl);
 		switch (kind) {
@@ -250,6 +265,9 @@ export class Toolbar {
 				break;
 			case "border":
 				this.hooks.populateBorderDrawer(scrollEl);
+				break;
+			case "token":
+				this.hooks.populateTokenDrawer(scrollEl);
 				break;
 			case "layers":
 				this.hooks.populateLayersDrawer(scrollEl);

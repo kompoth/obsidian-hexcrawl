@@ -104,6 +104,11 @@ export function parseHexcrawlParams(
 			? params.borders.trim()
 			: undefined;
 
+	const tokensFolder =
+		typeof params.tokens === "string" && params.tokens.trim()
+			? params.tokens.trim()
+			: undefined;
+
 	const paletteResult = parsePalette(params.palette, resolveNamedPalette);
 	if (!paletteResult.ok) return paletteResult;
 
@@ -133,6 +138,7 @@ export function parseHexcrawlParams(
 			palette: paletteResult.value,
 			pathsFolder,
 			bordersFolder,
+			tokensFolder,
 			gmIconMode,
 		},
 	};
