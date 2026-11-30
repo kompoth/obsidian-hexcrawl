@@ -51,8 +51,12 @@ export function setupPanAndZoom(
 		const cw = clipEl.clientWidth;
 		const ch = clipEl.clientHeight;
 		if (cw <= 0 || ch <= 0) return;
-		scale = Math.min(1, cw / totalSize.width, ch / totalSize.height);
-		scale = Math.max(scale, MIN_SCALE);
+		// Not clamped to MIN_SCALE: a map that needs to shrink past the manual-zoom floor to
+		// fit entirely should still fit entirely, not overflow the container.
+		scale = Math.min(
+			Math.min(cw / totalSize.width, ch / totalSize.height),
+			MAX_SCALE,
+		);
 		panX = (cw - totalSize.width * scale) / 2;
 		panY = (ch - totalSize.height * scale) / 2;
 		applyTransform();
@@ -89,7 +93,14 @@ export function setupPanAndZoom(
 			const cursorX = e.clientX - rect.left;
 			const cursorY = e.clientY - rect.top;
 			const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
-			const newScale = Math.min(Math.max(scale * factor, MIN_SCALE), MAX_SCALE);
+			// Never floor zoom-out above the scale that fits the whole map — on a map larger
+			// than MIN_SCALE normally allows, that would make the full view unreachable again.
+			const fitScale = Math.min(
+				rect.width / totalSize.width,
+				rect.height / totalSize.height,
+			);
+			const minScale = Math.min(MIN_SCALE, fitScale);
+			const newScale = Math.min(Math.max(scale * factor, minScale), MAX_SCALE);
 			const worldX = (cursorX - panX) / scale;
 			const worldY = (cursorY - panY) / scale;
 			scale = newScale;
