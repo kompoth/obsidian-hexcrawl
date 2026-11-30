@@ -1,11 +1,18 @@
 import {
 	App,
 	MarkdownPostProcessorContext,
+	MarkdownRenderChild,
 	normalizePath,
 	Platform,
+	setIcon,
 	TFolder,
 } from "obsidian";
-import type { HexCoord, HexcrawlBlockParams, HexNoteData } from "../types";
+import type {
+	HexCoord,
+	HexcrawlBlockParams,
+	HexHitTest,
+	HexNoteData,
+} from "../types";
 import {
 	gridBoundingBox,
 	hexCenter,
@@ -15,11 +22,18 @@ import {
 import { loadHexNotes } from "../dataLoaders";
 import { resolveIconsFolder } from "../palette";
 import { setupPanAndZoom } from "./PanZoom";
-import { createDrawerToggleItem, Toolbar } from "./Toolbar";
+import {
+	createDrawerItem,
+	createDrawerToggleItem,
+	renderDrawerEmpty,
+	Toolbar,
+} from "./Toolbar";
 import type { DrawerSelection, ToolKind } from "./Toolbar";
 import { PathTool } from "./PathTool";
 import { BorderTool } from "./BorderTool";
+import { TokensTool } from "./TokensTool";
 import { TerrainLayer } from "./TerrainLayer";
+import { HexHighlight } from "./HexHighlight";
 import { IconsLayer } from "./IconsLayer";
 import { GmIconsLayer } from "./GmIconsLayer";
 import { UndoManager } from "./UndoManager";
@@ -60,7 +74,19 @@ function isPaintSelection(
 	return !("move" in selection);
 }
 
-export class HexMapRenderer {
+/** How many items a cancellable batch operation (bucket fill, out-of-bounds cleanup) runs
+ *  concurrently before checking whether the user hit Cancel. */
+const CANCEL_CHECK_BATCH_SIZE = 10;
+
+/** Flips to true when the user hits the overlay's Cancel button, or the block is torn down
+ *  (file closed, source edited) mid-operation. Checked between batches, not per item — an
+ *  already-started batch's file I/O can't be aborted, so cancelling only stops scheduling
+ *  further batches. */
+interface CancelToken {
+	cancelled: boolean;
+}
+
+export class HexMapRenderer extends MarkdownRenderChild {
 	private folder: TFolder | null = null;
 	private hexNotes = new Map<string, HexNoteData>();
 	/** Hex keys with a note-creation currently in flight, so a double-click on the same
@@ -72,14 +98,34 @@ export class HexMapRenderer {
 	/** Mutations from the current brush drag-stroke, collected so the whole stroke undoes
 	 *  as one step instead of one step per hex. */
 	private strokeMutationPromises: Promise<FieldMutation | null>[] = [];
+	/** Whether the Tools drawer's cleanup action is at its "Confirm Delete" step. */
+	private toolsConfirmCleanup = false;
+	/** Overlay shown over the map while a multi-note mutation (bucket fill, out-of-bounds
+	 *  cleanup) is in flight — blocks input and signals that something's happening. */
+	private loadingOverlayEl: HTMLElement | null = null;
+	/** Optional "done/total" line below the spinner — set by whichever operation can report
+	 *  granular progress (currently just the out-of-bounds cleanup's deletion step). */
+	private loadingProgressEl: HTMLElement | null = null;
+	/** The overlay's Cancel button — shown only while a cancellable batch operation is running. */
+	private loadingCancelEl: HTMLElement | null = null;
+	/** The cancel token for whichever batch operation is currently running, if any — set by
+	 *  withBusy() for the duration of its call. */
+	private activeCancelToken: CancelToken | null = null;
 
 	private toolbar: Toolbar;
 	private pathTool: PathTool;
 	private borderTool: BorderTool;
+	private tokensTool: TokensTool;
 	private terrainLayer: TerrainLayer;
+	private hexHighlight: HexHighlight;
 	private iconsLayer: IconsLayer;
 	private gmIconsLayer: GmIconsLayer;
 	private undoManager = new UndoManager();
+	/** Screen point -> (q, r) hex, for every tool/layer that used to find this via
+	 *  elementFromPoint + a real per-hex element — a closure (not a bound method) so it's valid
+	 *  to hand to another constructor before `terrainLayer` itself is assigned below. */
+	private hexAt: HexHitTest = (clientX, clientY) =>
+		this.terrainLayer.hexAt(clientX, clientY);
 
 	constructor(
 		private app: App,
@@ -87,10 +133,13 @@ export class HexMapRenderer {
 		private params: HexcrawlBlockParams,
 		private ctx: MarkdownPostProcessorContext,
 	) {
+		super(container);
 		this.toolbar = new Toolbar(app, params, {
 			onToolChange: () => {
 				this.pathTool.reset();
 				this.borderTool.reset();
+				this.tokensTool.reset();
+				this.toolsConfirmCleanup = false;
 			},
 			onDrawerSelectionChange: (selection) => {
 				const moveActive = !!selection && "move" in selection;
@@ -100,17 +149,29 @@ export class HexMapRenderer {
 				this.gmIconsLayer.setDragEnabled(
 					moveActive && this.toolbar.activeTool === "gm-icon",
 				);
+				const eraseActive =
+					!!selection && "erase" in selection && selection.erase;
+				this.tokensTool.setEraseEnabled(
+					eraseActive && this.toolbar.activeTool === "token",
+				);
 			},
 			populatePathDrawer: (scrollEl) => this.pathTool.populateDrawer(scrollEl),
 			populateBorderDrawer: (scrollEl) =>
 				this.borderTool.populateDrawer(scrollEl),
+			populateTokenDrawer: (scrollEl) =>
+				this.tokensTool.populateDrawer(scrollEl),
+			populateToolsDrawer: (scrollEl) => this.populateToolsDrawer(scrollEl),
 			populateLayersDrawer: (scrollEl) => this.populateLayersDrawer(scrollEl),
 		});
+		this.terrainLayer = new TerrainLayer(params);
+		this.hexHighlight = new HexHighlight(params);
 		this.pathTool = new PathTool(
 			app,
 			params,
 			() => this.toolbar.refreshDrawer(),
 			this.undoManager,
+			this.hexAt,
+			this.hexHighlight,
 		);
 		this.borderTool = new BorderTool(
 			app,
@@ -118,19 +179,38 @@ export class HexMapRenderer {
 			() => this.toolbar.refreshDrawer(),
 			this.undoManager,
 		);
-		this.terrainLayer = new TerrainLayer(params);
+		this.tokensTool = new TokensTool(
+			app,
+			params,
+			() => this.toolbar.refreshDrawer(),
+			this.undoManager,
+			this.hexAt,
+			this.hexHighlight,
+		);
 		this.iconsLayer = new IconsLayer(
 			app,
 			params,
 			(fromQ, fromR, toQ, toR) =>
 				void this.moveIconField("hex-icon", fromQ, fromR, toQ, toR),
+			this.hexAt,
+			this.hexHighlight,
 		);
 		this.gmIconsLayer = new GmIconsLayer(
 			app,
 			params,
 			(fromQ, fromR, toQ, toR) =>
 				void this.moveIconField("hex-gm-icon", fromQ, fromR, toQ, toR),
+			this.hexAt,
+			this.hexHighlight,
 		);
+	}
+
+	/** Fires when `container` is detached from the preview (file closed, switched to source
+	 *  mode and the block's text edited, etc.) — called by Obsidian via the MarkdownRenderChild
+	 *  base once it notices, so a running batch operation doesn't keep mutating notes for a
+	 *  map the user has already left. */
+	onunload(): void {
+		this.cancelActiveOperation();
 	}
 
 	render(): void {
@@ -163,6 +243,7 @@ export class HexMapRenderer {
 			showCoords,
 			pathsFolder,
 			bordersFolder,
+			tokensFolder,
 		} = this.params;
 		const pathsFolderObj = pathsFolder
 			? this.app.vault.getAbstractFileByPath(normalizePath(pathsFolder))
@@ -176,6 +257,12 @@ export class HexMapRenderer {
 		this.borderTool.load(
 			bordersFolderObj instanceof TFolder ? bordersFolderObj : null,
 		);
+		const tokensFolderObj = tokensFolder
+			? this.app.vault.getAbstractFileByPath(normalizePath(tokensFolder))
+			: undefined;
+		this.tokensTool.load(
+			tokensFolderObj instanceof TFolder ? tokensFolderObj : null,
+		);
 
 		const clipEl = this.container.createDiv({
 			cls: "hexcrawl-clip",
@@ -185,6 +272,38 @@ export class HexMapRenderer {
 		clipEl.addEventListener("keydown", (e) => this.handleUndoRedoKey(e));
 		const viewportEl = clipEl.createDiv({ cls: "hexcrawl-viewport" });
 		this.toolbar.mount(clipEl);
+
+		this.loadingOverlayEl = clipEl.createDiv({
+			cls: "hexcrawl-loading-overlay",
+		});
+		this.loadingOverlayEl.hidden = true;
+		this.loadingOverlayEl.addEventListener("pointerdown", (e) =>
+			e.stopPropagation(),
+		);
+		this.loadingOverlayEl.addEventListener("wheel", (e) => e.stopPropagation());
+		setIcon(
+			this.loadingOverlayEl.createDiv({ cls: "hexcrawl-loading-spinner" }),
+			"loader-2",
+		);
+		this.loadingProgressEl = this.loadingOverlayEl.createDiv({
+			cls: "hexcrawl-loading-progress",
+		});
+		this.loadingProgressEl.hidden = true;
+		this.loadingCancelEl = this.loadingOverlayEl.createDiv({
+			cls: "hexcrawl-loading-cancel",
+			attr: { role: "button", tabindex: "0" },
+			text: "Cancel",
+		});
+		this.loadingCancelEl.hidden = true;
+		this.loadingCancelEl.addEventListener("click", () =>
+			this.cancelActiveOperation(),
+		);
+		this.loadingCancelEl.addEventListener("keydown", (e: KeyboardEvent) => {
+			if (e.key === "Enter" || e.key === " ") {
+				e.preventDefault();
+				this.cancelActiveOperation();
+			}
+		});
 
 		const gutter = showCoords ? Math.max(MIN_GUTTER, radius * 0.6) : 0;
 		const bbox = gridBoundingBox(cols, rows, orientation, radius, stagger);
@@ -196,8 +315,9 @@ export class HexMapRenderer {
 		viewportEl.style.height = `${totalSize.height}px`;
 
 		// Stacking order, bottom to top: terrain colors, then borders, then paths, then icons,
-		// then GM icons — each renders after the last (and so on top of it) so nothing crossing
-		// a hex ever paints over what's above it. GM icons are topmost, above everything.
+		// then GM icons, then tokens — each renders after the last (and so on top of it) so
+		// nothing crossing a hex ever paints over what's above it. Tokens are topmost, above
+		// everything including the border-editing overlay.
 		this.terrainLayer.mount(viewportEl);
 		this.terrainLayer.render(this.hexNotes, gutter);
 
@@ -218,6 +338,12 @@ export class HexMapRenderer {
 		// Mounted last so its editing-only affordances (add-edge dots, end-removal hitareas)
 		// always paint on top of paths/icons, regardless of where on the grid they fall.
 		this.borderTool.mountOverlay(viewportEl, totalSize);
+
+		// Tokens mount after everything else, including the border overlay, per the spec.
+		this.tokensTool.mount(viewportEl, gutter, totalSize);
+
+		// Mounted last of all so the drag drop-target outline always paints on top.
+		this.hexHighlight.mount(viewportEl);
 
 		if (showCoords)
 			this.renderAxisLabels(
@@ -304,6 +430,7 @@ export class HexMapRenderer {
 			this.pathTool,
 			this.iconsLayer,
 			this.gmIconsLayer,
+			this.tokensTool,
 		] as const;
 		const labels = [
 			"Terrain",
@@ -311,6 +438,7 @@ export class HexMapRenderer {
 			"Paths",
 			"Icons",
 			"GM Icons",
+			"Tokens",
 		] as const;
 		layers.forEach((layer, i) => {
 			createDrawerToggleItem(
@@ -322,6 +450,168 @@ export class HexMapRenderer {
 		});
 	}
 
+	/** Hex notes whose hex-q/hex-r fall outside the grid's current cols/rows — e.g. left behind
+	 *  after the grid was resized smaller. */
+	private outOfBoundsHexes(): {
+		key: string;
+		q: number;
+		r: number;
+		note: HexNoteData;
+	}[] {
+		const { cols, rows } = this.params;
+		const result: { key: string; q: number; r: number; note: HexNoteData }[] =
+			[];
+		for (const [key, note] of this.hexNotes) {
+			const [q, r] = key.split(",").map(Number);
+			if (q < 0 || q >= cols || r < 0 || r >= rows)
+				result.push({ key, q, r, note });
+		}
+		return result;
+	}
+
+	/** Tools tool's drawer: a single cleanup action, with a Keep/Confirm Delete step since it's
+	 *  destructive (deletes notes outright, unlike every other tool's reversible field edits,
+	 *  and isn't on the undo stack — the empty-state line below Confirm Delete explains why). */
+	private populateToolsDrawer(scrollEl: HTMLElement): void {
+		const outOfBounds = this.outOfBoundsHexes();
+
+		if (this.toolsConfirmCleanup) {
+			const { previewEl: keepPreview } = createDrawerItem(
+				scrollEl,
+				"Keep",
+				() => {
+					this.toolsConfirmCleanup = false;
+					this.toolbar.refreshDrawer();
+				},
+			);
+			setIcon(keepPreview, "x");
+
+			const { previewEl: confirmPreview } = createDrawerItem(
+				scrollEl,
+				"Confirm Delete",
+				() => {
+					this.toolsConfirmCleanup = false;
+					void this.removeHexNotes(outOfBounds);
+				},
+			);
+			setIcon(confirmPreview, "trash-2");
+			confirmPreview.addClass("is-danger");
+
+			renderDrawerEmpty(
+				scrollEl,
+				this.getTrashOption() === "none"
+					? "Permanent delete is on, so this cannot be undone."
+					: "Not undoable here. Restore manually from trash if needed.",
+			);
+			return;
+		}
+
+		if (outOfBounds.length === 0) {
+			renderDrawerEmpty(scrollEl, "No hexes outside the map");
+			return;
+		}
+
+		const { previewEl } = createDrawerItem(
+			scrollEl,
+			`Remove ${outOfBounds.length} Out-of-Bounds Hex${outOfBounds.length === 1 ? "" : "es"}`,
+			() => {
+				this.toolsConfirmCleanup = true;
+				this.toolbar.refreshDrawer();
+			},
+		);
+		setIcon(previewEl, "trash-2");
+	}
+
+	/**
+	 * Permanently deletes the given hex notes via Obsidian's own trash (system trash, local
+	 * .trash/ folder, or permanent delete, per the user's vault settings). Not pushed onto
+	 * this plugin's undo stack — there's no API to reconstruct a trashed file afterward
+	 * short of keeping its full content in memory, which doesn't scale to a large cleanup.
+	 */
+	private async removeHexNotes(
+		entries: { key: string; q: number; r: number; note: HexNoteData }[],
+	): Promise<void> {
+		if (entries.length === 0) return;
+		await this.withBusy(async (token) => {
+			let deleted = 0;
+			this.setLoadingProgress(`0/${entries.length}`);
+			await this.runCancellable(entries, token, async (e) => {
+				await this.app.fileManager.trashFile(e.note.file);
+				this.hexNotes.delete(e.key);
+				this.terrainLayer.updateHex(e.q, e.r, undefined);
+				this.iconsLayer.updateHex(e.q, e.r, undefined);
+				this.gmIconsLayer.updateHex(e.q, e.r, undefined);
+				deleted++;
+				this.setLoadingProgress(`${deleted}/${entries.length}`);
+			});
+		});
+	}
+
+	/** Obsidian's vault-wide trash preference — undocumented in the public API but commonly
+	 *  read this way; falls back to "system" (Obsidian's own default) if unavailable. */
+	private getTrashOption(): "local" | "system" | "none" {
+		const value = (
+			this.app.vault as unknown as { getConfig(key: string): unknown }
+		).getConfig("trashOption");
+		return value === "local" || value === "system" || value === "none"
+			? value
+			: "system";
+	}
+
+	/** Shows the loading overlay (and, if `cancellable`, its Cancel button) only once `fn` has
+	 *  been running for a bit, so a quick mutation (a handful of hexes) doesn't flash a spinner
+	 *  that's gone before it can be read. Hands `fn` a cancel token meant to be checked between
+	 *  batches of work — see runCancellable(). */
+	private async withBusy<T>(
+		fn: (token: CancelToken) => Promise<T>,
+		cancellable = true,
+	): Promise<T> {
+		const token: CancelToken = { cancelled: false };
+		this.activeCancelToken = token;
+		const timer = window.setTimeout(() => {
+			if (this.loadingOverlayEl) this.loadingOverlayEl.hidden = false;
+			if (this.loadingCancelEl) this.loadingCancelEl.hidden = !cancellable;
+		}, 150);
+		try {
+			return await fn(token);
+		} finally {
+			window.clearTimeout(timer);
+			if (this.activeCancelToken === token) this.activeCancelToken = null;
+			if (this.loadingOverlayEl) this.loadingOverlayEl.hidden = true;
+			if (this.loadingCancelEl) this.loadingCancelEl.hidden = true;
+			this.setLoadingProgress(null);
+		}
+	}
+
+	/** Sets (or hides, if `null`) the "done/total" line below the loading spinner. */
+	private setLoadingProgress(text: string | null): void {
+		if (!this.loadingProgressEl) return;
+		this.loadingProgressEl.hidden = text === null;
+		if (text !== null) this.loadingProgressEl.setText(text);
+	}
+
+	/** Cancels whichever withBusy() operation is currently running, if any — called from the
+	 *  overlay's Cancel button, or from onunload() when the block goes away mid-operation.
+	 *  Can't un-start already-dispatched file I/O, so this only stops scheduling further
+	 *  batches of work. */
+	private cancelActiveOperation(): void {
+		if (this.activeCancelToken) this.activeCancelToken.cancelled = true;
+	}
+
+	/** Runs `fn` over `items` in concurrent batches, checking `token` between batches so a
+	 *  cancel stops scheduling further work — an already-dispatched batch still runs to
+	 *  completion, since vault file I/O can't be aborted mid-flight. */
+	private async runCancellable<I>(
+		items: I[],
+		token: CancelToken,
+		fn: (item: I) => Promise<void>,
+	): Promise<void> {
+		for (let i = 0; i < items.length; i += CANCEL_CHECK_BATCH_SIZE) {
+			if (token.cancelled) return;
+			await Promise.all(items.slice(i, i + CANCEL_CHECK_BATCH_SIZE).map(fn));
+		}
+	}
+
 	/**
 	 * With a tool active, a click paints/erases/fills the clicked hex (or drives the Path
 	 * tool's own state machine) instead of opening any note — editing mode fully replaces
@@ -329,57 +619,54 @@ export class HexMapRenderer {
 	 */
 	private handleClick(e: PointerEvent): void {
 		// e.target isn't usable here: clipEl holds pointer capture (for dragging),
-		// which retargets it to clipEl itself — an ancestor of every hex/path, so
-		// closest() on it can never find them. elementFromPoint isn't affected.
+		// which retargets it to clipEl itself — an ancestor of every path/border line, so
+		// closest() on it can never find them. elementFromPoint isn't affected. Terrain has
+		// no element of its own to find this way anymore — hexAt() is math against the grid,
+		// not a DOM lookup, so it works regardless of what elementFromPoint returns.
 		const hit = document.elementFromPoint(e.clientX, e.clientY);
 		if (!hit) return;
+		const hex = this.terrainLayer.hexAt(e.clientX, e.clientY);
 
 		const activeTool = this.toolbar.activeTool;
 
 		if (activeTool === "path") {
-			this.pathTool.handleClick(hit);
+			this.pathTool.handleClick(hit, hex);
 			return;
 		}
 
 		if (activeTool === "border") {
-			this.borderTool.handleClick(hit, { x: e.clientX, y: e.clientY });
+			const clickWorld = this.terrainLayer.toWorld(e.clientX, e.clientY);
+			this.borderTool.handleClick(hit, clickWorld, hex);
+			return;
+		}
+
+		if (activeTool === "token") {
+			this.tokensTool.handleClick(hex);
 			return;
 		}
 
 		if (activeTool) {
-			const hexEl = hit.closest(".hexcrawl-hex");
-			if (!(hexEl instanceof HTMLElement)) return;
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			if (!Number.isInteger(q) || !Number.isInteger(r)) return;
-			void this.runTool(q, r, activeTool, this.toolbar.drawerSelection);
+			if (!hex) return;
+			void this.runTool(hex.q, hex.r, activeTool, this.toolbar.drawerSelection);
 			return;
 		}
 
+		// A path/border line still carries data-note-path directly; prefer it over the
+		// underlying hex so clicking precisely on a line opens that line's note.
 		const el = hit.closest("[data-note-path]");
-		if (!el) return;
-
-		// A hex cell carries the attribute directly, and its own hexNotes entry always holds a
-		// live TFile — resolving through the grid coordinates rather than the (possibly stale,
-		// if the note was renamed since the last render) path string on the element itself.
-		const hexEl = el.closest(".hexcrawl-hex");
-		if (hexEl instanceof HTMLElement) {
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			const note =
-				Number.isInteger(q) && Number.isInteger(r)
-					? this.hexNotes.get(hexKey(q, r))
-					: undefined;
-			if (note) void this.app.workspace.getLeaf(true).openFile(note.file);
+		if (el) {
+			const notePath = el.getAttribute("data-note-path");
+			const file = notePath
+				? (this.pathTool.findFile(notePath) ??
+					this.borderTool.findFile(notePath))
+				: undefined;
+			if (file) void this.app.workspace.getLeaf(true).openFile(file);
 			return;
 		}
 
-		// Otherwise it's a path/border line — look up its live TFile via the owning tool's list.
-		const notePath = el.getAttribute("data-note-path");
-		const file = notePath
-			? (this.pathTool.findFile(notePath) ?? this.borderTool.findFile(notePath))
-			: undefined;
-		if (file) void this.app.workspace.getLeaf(true).openFile(file);
+		if (!hex) return;
+		const note = this.hexNotes.get(hexKey(hex.q, hex.r));
+		if (note) void this.app.workspace.getLeaf(true).openFile(note.file);
 	}
 
 	/**
@@ -395,13 +682,9 @@ export class HexMapRenderer {
 			this.strokeMutationPromises = [];
 		}
 
-		const hit = document.elementFromPoint(e.clientX, e.clientY);
-		if (!hit) return;
-		const hexEl = hit.closest(".hexcrawl-hex");
-		if (!(hexEl instanceof HTMLElement)) return;
-		const q = Number(hexEl.getAttribute("data-q"));
-		const r = Number(hexEl.getAttribute("data-r"));
-		if (!Number.isInteger(q) || !Number.isInteger(r)) return;
+		const hex = this.terrainLayer.hexAt(e.clientX, e.clientY);
+		if (!hex) return;
+		const { q, r } = hex;
 
 		const key = hexKey(q, r);
 		if (key === this.lastPaintedKey) return;
@@ -433,7 +716,7 @@ export class HexMapRenderer {
 	private async runTool(
 		q: number,
 		r: number,
-		activeTool: Exclude<ToolKind, "path" | "border">,
+		activeTool: Exclude<ToolKind, "path" | "border" | "token">,
 		selection: DrawerSelection | null,
 	): Promise<void> {
 		if (!selection) return;
@@ -477,7 +760,8 @@ export class HexMapRenderer {
 				if (!selection.erase) await this.bucketFill(q, r, selection.value);
 				break;
 			case "layers":
-				break; // Layers tool has no per-hex click effect.
+			case "tools":
+				break; // Neither tool has a per-hex click effect.
 			default:
 				activeTool satisfies never;
 		}
@@ -506,13 +790,19 @@ export class HexMapRenderer {
 			}
 		}
 
-		const mutations = (
-			await Promise.all(
-				region.map((cell) =>
-					this.writeHexField(cell.q, cell.r, "hex-terrain", value),
-				),
-			)
-		).filter((m): m is FieldMutation => m !== null);
+		const mutations: FieldMutation[] = [];
+		await this.withBusy((token) =>
+			this.runCancellable(region, token, async (cell) => {
+				const m = await this.writeHexField(
+					cell.q,
+					cell.r,
+					"hex-terrain",
+					value,
+				);
+				if (m) mutations.push(m);
+			}),
+		);
+		// Pushed even on a partial (cancelled) fill, so whatever did get painted is still undoable.
 		if (mutations.length > 0)
 			this.undoManager.push(this.makeFieldAction(mutations));
 	}

@@ -22,8 +22,11 @@ npm run format:check     # prettier --check .
 ```
 
 `pre-commit install` wires typecheck/lint/format-check as pre-commit hooks (same checks as CI in
-`.github/workflows/ci.yml`). Never bypass these with `--no-verify`; fix the reported issue and
-recommit. `main.js` is the esbuild output — never hand-edit it, and it's excluded from lint/prettier.
+`.github/workflows/ci.yml`) plus a commit-msg hook enforcing Conventional Commits
+(`scripts/check-commit-msg.mjs`), which `scripts/generate-release-notes.mjs` parses into release
+notes — write commit subjects as `type(scope)?: description` (e.g. `fix: handle empty input`).
+Never bypass these with `--no-verify`; fix the reported issue and recommit. `main.js` is the
+esbuild output — never hand-edit it, and it's excluded from lint/prettier.
 
 Releases: `npm run version` bumps `manifest.json`/`versions.json` (this is the standard
 `npm version` hook, so it's invoked by `npm version <bump>`, not run directly); pushing a tag
@@ -35,7 +38,8 @@ triggers `.github/workflows/release.yml`, which builds and asserts the tag match
 - After any source change, rebuild (`npm run dev` or `npm run build`) so `main.js` stays
   up-to-date — the user runs the plugin from that compiled output, not the TypeScript source.
 - Run `npm run format` (or `format:check`) on changed files before considering a change done.
-- Keep comments compact — state the non-obvious reason in one line, not a paragraph.
+- Comments: one line, max. State the non-obvious reason only — no paragraphs, no multi-line
+  `/** ... */` blocks walking through rationale, alternatives tried, or how a fix works.
 - Tighten any existing comment you touch that over-explains.
 
 ## Architecture
@@ -55,15 +59,16 @@ are just the fields this plugin's tools happen to read/write (via `dataLoaders.t
 
 `HexMapRenderer` owns the loaded `hexNotes` map, the `Toolbar`, `UndoManager`, and every
 layer/tool, and is the only place that writes hex-note frontmatter. Its `buildGrid()` mounts
-layers in a fixed bottom-to-top stacking order — terrain colors, borders, paths, icons, GM icons
-— so nothing crossing a hex ever paints over a layer above it; `BorderTool.mountOverlay` is
-mounted last so its editing affordances always sit on top. `PanZoom.ts` drives pan/zoom/click
-routing on the clip element and is tool-agnostic — it just decides paint-mode vs. drag-to-pan vs.
-plain click and calls back into `HexMapRenderer`.
+layers in a fixed bottom-to-top stacking order — terrain colors, borders, paths, icons, GM icons,
+tokens — so nothing crossing a hex ever paints over a layer above it; `BorderTool.mountOverlay`
+sits on top of that, and the shared `HexHighlight` outline (see below) is mounted last of all so
+it always paints above whatever's being dragged. `PanZoom.ts` drives pan/zoom/click routing on the
+clip element and is tool-agnostic — it just decides paint-mode vs. drag-to-pan vs. plain click and
+calls back into `HexMapRenderer`.
 
 Every layer/tool implements an incremental update API (`render()` for a full pass, `updateHex(q,
-r, note)` for one hex) so an edit patches the live DOM instead of re-rendering the whole grid —
-this is what keeps pan/zoom/tool state intact across edits.
+r, note)` for one hex) so an edit patches what's already rendered instead of rebuilding the whole
+grid — this is what keeps pan/zoom/tool state intact across edits.
 
 Hex-note writes always go through `HexMapRenderer.writeHexField` /`applyFieldValue`
 (`processFrontMatter` for an existing note, `vault.create` for a previously-unconfigured hex,
@@ -78,14 +83,24 @@ Path and Border are the two tools complex enough to own their own state machine 
 editing, "picking-first" for a border's first edge, etc.) plus their own note list — `PathTool`/
 `BorderTool` own that logic and delegate SVG drawing to a paired `PathLayer`/`BorderLayer`.
 Brush/Bucket/Icon/GM Icon have no dedicated Tool class: `Toolbar.drawerSelection` (the picked
-palette value, eraser, or Move) plus `HexMapRenderer.runTool`/`paintAt` is enough. `TerrainLayer`'s
-hex `<div>`s (with `data-q`/`data-r`) double as the click hit-targets every tool/paint routine
-hit-tests against, since icon/path/border layers render with `pointer-events: none` by default.
+palette value, eraser, or Move) plus `HexMapRenderer.runTool`/`paintAt` is enough.
 
-Icon dragging (Move mode in the Icon/GM Icon drawer) is the one place an icon element itself
-becomes interactive: it gets a local `pointerdown`/`pointermove`/`pointerup` handler (mirroring
-`PathLayer`'s marker-drag pattern) that `stopPropagation()`s so it doesn't also trigger
-`PanZoom`'s pan/click handling.
+`TerrainLayer` paints onto a single `<canvas>` rather than one element per hex — at large grids
+(tens of thousands of cells) that many live DOM nodes was the actual rendering cost, independent
+of what paint properties they carried. A canvas has no `elementFromPoint`-able per-hex element, so
+hit-testing is math instead: `TerrainLayer.hexAt(clientX, clientY)` inverts the same `hexCenter`
+math `render()` uses to place each hex, exposed as the `HexHitTest` type every tool/layer that used
+to do `elementFromPoint(...).closest(".hexcrawl-hex")` now calls instead. `HexMapRenderer` computes
+it once per click/paint and threads the result down; icon/path/border/token elements still render
+normally and still win priority over terrain when `elementFromPoint` lands on one of them.
+
+Icon dragging (Move mode in the Icon/GM Icon drawer), token dragging, and path-point dragging are
+the only places a rendered element becomes interactive itself: each gets a local
+`pointerdown`/`pointermove`/`pointerup` handler (mirroring `PathLayer`'s marker-drag pattern) that
+`stopPropagation()`s so it doesn't also trigger `PanZoom`'s pan/click handling. Since there's no
+real hex element to toggle a drop-target class on anymore, all of them share one `HexHighlight`
+instance (`src/render/HexHighlight.ts`) — a single outline repositioned to whichever hex
+`hexAt()` resolves to on each `pointermove`, instead of one highlight per hex.
 
 `Toolbar` (`src/render/Toolbar.ts`) owns tool selection and the bottom drawer, and exposes hooks
 (`onToolChange`, `onDrawerSelectionChange`, `populate*Drawer`) so `HexMapRenderer` can react

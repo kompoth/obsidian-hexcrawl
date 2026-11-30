@@ -4,6 +4,8 @@ const MIN_SCALE = 0.2;
 const MAX_SCALE = 5;
 const ZOOM_STEP = 1.1;
 const DRAG_THRESHOLD = 5;
+/** How long a cached clipEl rect survives after the last wheel-zoom tick. */
+const RECT_CACHE_MS = 200;
 
 /**
  * Wires wheel-zoom and drag-to-pan onto clipEl/viewportEl; a plain (non-drag) click fires
@@ -28,6 +30,19 @@ export function setupPanAndZoom(
 	let panY = 0;
 	let userInteracted = false;
 
+	// Caches clipEl's rect across a wheel-tick burst — querying it every tick forced a layout
+	// recalc the grid's element count couldn't keep up with.
+	let cachedRect: DOMRect | null = null;
+	let rectCacheTimer: number | undefined;
+	const getClipRect = (): DOMRect => {
+		if (!cachedRect) cachedRect = clipEl.getBoundingClientRect();
+		window.clearTimeout(rectCacheTimer);
+		rectCacheTimer = window.setTimeout(() => {
+			cachedRect = null;
+		}, RECT_CACHE_MS);
+		return cachedRect;
+	};
+
 	const applyTransform = () => {
 		viewportEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
 	};
@@ -49,20 +64,28 @@ export function setupPanAndZoom(
 	// a one-shot measurement. It keeps re-centering on resize only until
 	// the user takes over the view themselves.
 	const resizeObserver = new ResizeObserver(() => {
+		cachedRect = null;
 		if (!userInteracted) fitAndCenter();
 	});
 	resizeObserver.observe(clipEl);
 
 	const renderChild = new MarkdownRenderChild(container);
-	renderChild.onunload = () => resizeObserver.disconnect();
+	renderChild.onunload = () => {
+		resizeObserver.disconnect();
+		window.clearTimeout(rectCacheTimer);
+	};
 	ctx.addChild(renderChild);
+
+	// Childless overlay shown only while panning, so hover/cursor hit-testing resolves to it
+	// instead of walking the grid's thousands of elements.
+	const dragOverlay = clipEl.createDiv({ cls: "hexcrawl-drag-overlay" });
 
 	clipEl.addEventListener(
 		"wheel",
 		(e: WheelEvent) => {
 			e.preventDefault();
 			userInteracted = true;
-			const rect = clipEl.getBoundingClientRect();
+			const rect = getClipRect();
 			const cursorX = e.clientX - rect.left;
 			const cursorY = e.clientY - rect.top;
 			const factor = e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP;
@@ -113,7 +136,7 @@ export function setupPanAndZoom(
 		moved = false;
 		lastX = e.clientX;
 		lastY = e.clientY;
-		clipEl.addClass("hexcrawl-dragging");
+		dragOverlay.addClass("hexcrawl-drag-active");
 	});
 
 	clipEl.addEventListener("pointermove", (e: PointerEvent) => {
@@ -140,7 +163,7 @@ export function setupPanAndZoom(
 		}
 		if (!dragging) return;
 		dragging = false;
-		clipEl.removeClass("hexcrawl-dragging");
+		dragOverlay.removeClass("hexcrawl-drag-active");
 		if (!moved) onClick(e);
 	};
 	clipEl.addEventListener("pointerup", endDrag);

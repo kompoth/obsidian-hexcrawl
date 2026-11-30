@@ -47,6 +47,22 @@ export function parsePathFrontmatter(
 	return { hexes, type, spline };
 }
 
+export function parseTokenFrontmatter(frontmatter: Record<string, unknown>): {
+	q?: number;
+	r?: number;
+	image?: string;
+} {
+	const qRaw = Number(frontmatter["hex-q"]);
+	const rRaw = Number(frontmatter["hex-r"]);
+	const placed = Number.isInteger(qRaw) && Number.isInteger(rRaw);
+	const imageRaw = frontmatter["token-image"];
+	const image =
+		typeof imageRaw === "string" && imageRaw.trim()
+			? imageRaw.trim()
+			: undefined;
+	return placed ? { q: qRaw, r: rRaw, image } : { image };
+}
+
 export type BorderFrontmatterResult =
 	| { ok: true; type?: string; pairs: [HexCoord, HexCoord][] }
 	| { ok: false; error: string };

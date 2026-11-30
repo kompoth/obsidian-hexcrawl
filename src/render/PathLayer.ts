@@ -1,5 +1,11 @@
-import type { HexCoord, HexcrawlBlockParams, PathData } from "../types";
+import type {
+	HexCoord,
+	HexcrawlBlockParams,
+	HexHitTest,
+	PathData,
+} from "../types";
 import { hexCenter, sharpPath, smoothPath } from "./hexGeometry";
+import type { HexHighlight } from "./HexHighlight";
 import { DEFAULT_PATH_WIDTH, dashArray } from "./pathStyle";
 import type { PathToolState } from "./PathTool";
 
@@ -32,7 +38,11 @@ export class PathLayer {
 	private gutter = 0;
 	private visible = true;
 
-	constructor(private params: HexcrawlBlockParams) {}
+	constructor(
+		private params: HexcrawlBlockParams,
+		private hexAt: HexHitTest,
+		private highlight: HexHighlight,
+	) {}
 
 	/** Creates the paths layer's own SVG under viewportEl (always, even with zero paths yet, so the
 	 *  Path tool can add the map's first path without a full grid re-render). */
@@ -176,31 +186,21 @@ export class PathLayer {
 			e.stopPropagation();
 			e.preventDefault();
 			markerEl.setPointerCapture(e.pointerId);
-			let hoverHex: HTMLElement | null = null;
 
-			const highlight = (ev: PointerEvent) => {
-				const el = document.elementFromPoint(ev.clientX, ev.clientY);
-				const hexEl = el?.closest(".hexcrawl-hex");
-				const next = hexEl instanceof HTMLElement ? hexEl : null;
-				if (next !== hoverHex) {
-					hoverHex?.removeClass("hexcrawl-hex-drop-target");
-					hoverHex = next;
-					hoverHex?.addClass("hexcrawl-hex-drop-target");
-				}
-				return hoverHex;
+			const updateHighlight = (ev: PointerEvent) => {
+				const hit = this.hexAt(ev.clientX, ev.clientY);
+				if (hit) this.highlight.show(hit.q, hit.r, this.gutter);
+				else this.highlight.hide();
+				return hit;
 			};
 
-			const onMove = (ev: PointerEvent) => highlight(ev);
+			const onMove = (ev: PointerEvent) => updateHighlight(ev);
 			const onUp = (ev: PointerEvent) => {
 				markerEl.removeEventListener("pointermove", onMove);
 				markerEl.removeEventListener("pointerup", onUp);
-				const hexEl = highlight(ev);
-				hexEl?.removeClass("hexcrawl-hex-drop-target");
-				if (hexEl) {
-					const q = Number(hexEl.getAttribute("data-q"));
-					const r = Number(hexEl.getAttribute("data-r"));
-					if (Number.isInteger(q) && Number.isInteger(r)) onDrop(q, r);
-				}
+				const hit = updateHighlight(ev);
+				this.highlight.hide();
+				if (hit) onDrop(hit.q, hit.r);
 			};
 			markerEl.addEventListener("pointermove", onMove);
 			markerEl.addEventListener("pointerup", onUp);

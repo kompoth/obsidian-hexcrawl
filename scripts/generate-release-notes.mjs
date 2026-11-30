@@ -1,5 +1,6 @@
 import { execFileSync } from "child_process";
 import { writeFileSync } from "fs";
+import { COMMIT_RE } from "./conventionalCommits.mjs";
 
 const TYPE_LABELS = {
 	feat: "Features",
@@ -28,9 +29,6 @@ const TYPE_ORDER = [
 	"ci",
 	"chore",
 ];
-
-const COMMIT_RE =
-	/^(?<type>[a-z]+)(\((?<scope>[^)]+)\))?(?<breaking>!)?: (?<description>.+)$/;
 
 function git(args) {
 	return execFileSync("git", args, { encoding: "utf8" }).trim();

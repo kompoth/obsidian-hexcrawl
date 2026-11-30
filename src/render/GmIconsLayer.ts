@@ -1,8 +1,9 @@
 import { App } from "obsidian";
-import type { HexcrawlBlockParams, HexNoteData } from "../types";
+import type { HexcrawlBlockParams, HexHitTest, HexNoteData } from "../types";
 import { hexCenter, hexKey, hexSize } from "./hexGeometry";
 import { resolveIcons } from "../dataLoaders";
 import { resolveIconsFolder, resolveGmIconName } from "../palette";
+import type { HexHighlight } from "./HexHighlight";
 
 const ICON_SCALE = 0.9;
 /** "mini" mode renders the icon at half the size used by "default" mode. */
@@ -34,6 +35,8 @@ export class GmIconsLayer {
 		private app: App,
 		private params: HexcrawlBlockParams,
 		private onMove: IconMoveHandler,
+		private hexAt: HexHitTest,
+		private highlight: HexHighlight,
 	) {}
 
 	async load(): Promise<void> {
@@ -210,33 +213,24 @@ export class GmIconsLayer {
 			e.preventDefault();
 			iconEl.setPointerCapture(e.pointerId);
 			iconEl.addClass("is-dragging");
-			let hoverHex: HTMLElement | null = null;
 
-			const highlight = (ev: PointerEvent) => {
-				const hit = document.elementFromPoint(ev.clientX, ev.clientY);
-				const hexEl = hit?.closest(".hexcrawl-hex");
-				const next = hexEl instanceof HTMLElement ? hexEl : null;
-				if (next !== hoverHex) {
-					hoverHex?.removeClass("hexcrawl-hex-drop-target");
-					hoverHex = next;
-					hoverHex?.addClass("hexcrawl-hex-drop-target");
-				}
-				return hoverHex;
+			const updateHighlight = (ev: PointerEvent) => {
+				const hit = this.hexAt(ev.clientX, ev.clientY);
+				if (hit) this.highlight.show(hit.q, hit.r, this.gutter);
+				else this.highlight.hide();
+				return hit;
 			};
 
-			const onMove = (ev: PointerEvent) => highlight(ev);
+			const onMove = (ev: PointerEvent) => updateHighlight(ev);
 			const onUp = (ev: PointerEvent) => {
 				iconEl.removeEventListener("pointermove", onMove);
 				iconEl.removeEventListener("pointerup", onUp);
 				iconEl.removeClass("is-dragging");
-				const hexEl = highlight(ev);
-				hexEl?.removeClass("hexcrawl-hex-drop-target");
-				if (!hexEl) return;
-				const toQ = Number(hexEl.getAttribute("data-q"));
-				const toR = Number(hexEl.getAttribute("data-r"));
-				if (!Number.isInteger(toQ) || !Number.isInteger(toR)) return;
-				if (toQ === q && toR === r) return;
-				this.onMove(q, r, toQ, toR);
+				const hit = updateHighlight(ev);
+				this.highlight.hide();
+				if (!hit) return;
+				if (hit.q === q && hit.r === r) return;
+				this.onMove(q, r, hit.q, hit.r);
 			};
 			iconEl.addEventListener("pointermove", onMove);
 			iconEl.addEventListener("pointerup", onUp);

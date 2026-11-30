@@ -109,9 +109,13 @@ export class BorderTool {
 		);
 	}
 
-	/** `point` is the click's viewport (client) coordinates — needed only for "picking-first",
-	 *  to tell which of the clicked hex's edges the click landed closest to. */
-	handleClick(hit: Element, point: { x: number; y: number }): void {
+	/** `clickWorld` is the click's "world" (pre-gutter, pre-pan/zoom) coordinates — needed only
+	 *  for "picking-first", to tell which of the clicked hex's edges the click landed closest to. */
+	handleClick(
+		hit: Element,
+		clickWorld: { x: number; y: number } | null,
+		hex: HexCoord | null,
+	): void {
 		const state = this.state;
 
 		// Clicking a different border's line always (re)selects it for editing, from idle or
@@ -133,38 +137,23 @@ export class BorderTool {
 		}
 
 		if (state.mode === "picking-first") {
-			const hexEl = hit.closest(".hexcrawl-hex");
-			if (!(hexEl instanceof HTMLElement)) return;
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			if (!Number.isInteger(q) || !Number.isInteger(r)) return;
-			const pivot: HexCoord = { q, r };
-
-			const other = this.closestEdgeNeighbor(pivot, hexEl, point);
+			if (!hex || !clickWorld) return;
+			const other = this.closestEdgeNeighbor(hex, clickWorld);
 			if (!other) return;
-			void this.createBorder(state.type, [pivot, other]);
+			void this.createBorder(state.type, [hex, other]);
 		}
 	}
 
 	/**
 	 * Of `pivot`'s up-to-6 neighbors, the one whose shared edge's midpoint is angularly closest
-	 * to the click point — i.e. whichever edge the user clicked nearest to. Comparing angles
-	 * (rather than pixel distances) means this works regardless of current pan/zoom: a uniform
-	 * CSS scale/translate preserves angles measured from a common center, so the angle from
-	 * `hexEl`'s on-screen center to the raw click point equals the angle computed from the
-	 * hex's un-transformed model-space center.
+	 * to the click point — i.e. whichever edge the user clicked nearest to, measuring from
+	 * `pivot`'s own center. Both points are in the same "world" (model) coordinate space, so no
+	 * screen-space conversion is needed here at all.
 	 */
 	private closestEdgeNeighbor(
 		pivot: HexCoord,
-		hexEl: HTMLElement,
-		point: { x: number; y: number },
+		clickWorld: { x: number; y: number },
 	): HexCoord | null {
-		const rect = hexEl.getBoundingClientRect();
-		const clickAngle = Math.atan2(
-			point.y - (rect.top + rect.height / 2),
-			point.x - (rect.left + rect.width / 2),
-		);
-
 		const { orientation, hexSize: radius, stagger } = this.params;
 		const pivotCenter = hexCenter(
 			pivot.q,
@@ -172,6 +161,10 @@ export class BorderTool {
 			orientation,
 			radius,
 			stagger,
+		);
+		const clickAngle = Math.atan2(
+			clickWorld.y - pivotCenter.cy,
+			clickWorld.x - pivotCenter.cx,
 		);
 
 		let best: HexCoord | null = null;

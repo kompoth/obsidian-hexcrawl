@@ -4,7 +4,15 @@ import { resolveIcons } from "../dataLoaders";
 import { resolveIconsFolder } from "../palette";
 
 export type ToolKind =
-	"brush" | "bucket" | "icon" | "gm-icon" | "path" | "border" | "layers";
+	| "brush"
+	| "bucket"
+	| "icon"
+	| "gm-icon"
+	| "path"
+	| "border"
+	| "token"
+	| "tools"
+	| "layers";
 
 /** What's currently picked in the drawer: the eraser, a named palette/icon value, or (Icon/GM
  *  Icon tools only) Move — while selected, icons become draggable to another hex. */
@@ -19,19 +27,24 @@ const TOOLS: { kind: ToolKind; icon: string; label: string }[] = [
 	{ kind: "gm-icon", icon: "hat-glasses", label: "GM Icon" },
 	{ kind: "path", icon: "route", label: "Path" },
 	{ kind: "border", icon: "fence", label: "Border" },
+	{ kind: "token", icon: "user-round", label: "Token" },
+	{ kind: "tools", icon: "wrench", label: "Tools" },
 	{ kind: "layers", icon: "layers", label: "Layers" },
 ];
 
-/** Bottom-drawer preview+label item; shared by every tool's drawer content, including the Path tool's. */
+/** Bottom-drawer preview+label item; shared by every tool's drawer content, including the Path
+ *  tool's. `tooltip` defaults to `label` — pass a longer explanation to override it. */
 export function createDrawerItem(
 	scrollEl: HTMLElement,
 	label: string,
 	onSelect: () => void = () => {},
+	tooltip: string = label,
 ): { itemEl: HTMLElement; previewEl: HTMLElement } {
 	const itemEl = scrollEl.createDiv({
 		cls: "hexcrawl-drawer-item",
 		attr: { role: "button", tabindex: "0" },
 	});
+	setTooltip(itemEl, tooltip);
 	const previewEl = itemEl.createDiv({ cls: "hexcrawl-drawer-item-preview" });
 	itemEl.createDiv({ cls: "hexcrawl-drawer-item-label", text: label });
 
@@ -66,17 +79,20 @@ export function renderDrawerEmpty(scrollEl: HTMLElement, text: string): void {
 	scrollEl.createDiv({ cls: "hexcrawl-drawer-empty", text });
 }
 
-/** A drawer item that toggles on/off (an eye/eye-off icon) instead of single-selecting like `createDrawerItem`. */
+/** A drawer item that toggles on/off (an eye/eye-off icon) instead of single-selecting like
+ *  `createDrawerItem`. `tooltip` defaults to `label`. */
 export function createDrawerToggleItem(
 	scrollEl: HTMLElement,
 	label: string,
 	isOn: () => boolean,
 	onToggle: () => void,
+	tooltip: string = label,
 ): void {
 	const itemEl = scrollEl.createDiv({
 		cls: "hexcrawl-drawer-item",
 		attr: { role: "button", tabindex: "0" },
 	});
+	setTooltip(itemEl, tooltip);
 	const previewEl = itemEl.createDiv({ cls: "hexcrawl-drawer-item-preview" });
 	itemEl.createDiv({ cls: "hexcrawl-drawer-item-label", text: label });
 
@@ -103,12 +119,16 @@ interface ToolbarHooks {
 	/** Called right after the active tool changes (including to null), before the new drawer is populated. */
 	onToolChange: (kind: ToolKind | null) => void;
 	/** Called right after the drawer selection changes (including to null, e.g. on tool switch
-	 *  or Exit) — lets the Icon/GM Icon layers know when Move is (de)selected. */
+	 *  or Close) — lets the Icon/GM Icon layers know when Move is (de)selected. */
 	onDrawerSelectionChange: (selection: DrawerSelection | null) => void;
 	/** Delegate for populating the Path tool's own drawer content. */
 	populatePathDrawer: (scrollEl: HTMLElement) => void;
 	/** Delegate for populating the Border tool's own drawer content. */
 	populateBorderDrawer: (scrollEl: HTMLElement) => void;
+	/** Delegate for populating the Token tool's own drawer content. */
+	populateTokenDrawer: (scrollEl: HTMLElement) => void;
+	/** Delegate for populating the Tools tool's own drawer content. */
+	populateToolsDrawer: (scrollEl: HTMLElement) => void;
 	/** Delegate for populating the Layers tool's own drawer content. */
 	populateLayersDrawer: (scrollEl: HTMLElement) => void;
 }
@@ -203,7 +223,7 @@ export class Toolbar {
 	}
 
 	/** Turns off whichever tool is active and hides the drawer — shared by a tool button
-	 *  toggling itself off and by the drawer's own "Exit" item. */
+	 *  toggling itself off and by the drawer's own "Close" item. */
 	private deactivate(): void {
 		for (const btn of this.buttons) {
 			btn.removeClass("is-active");
@@ -213,7 +233,7 @@ export class Toolbar {
 		this._activeTool = null;
 		this.setDrawerSelection(null);
 		this.hooks.onToolChange(null);
-		// Hiding the drawer blurs a focused item inside it (e.g. this "Exit" click itself)
+		// Hiding the drawer blurs a focused item inside it (e.g. this "Close" click itself)
 		// out to <body> — reclaim focus so the map's undo/redo shortcut keeps working.
 		this.clipEl?.focus();
 	}
@@ -233,7 +253,12 @@ export class Toolbar {
 		// Added first, not after the tool-specific items, so its position doesn't depend on
 		// the async terrain/icon populates below resolving before or after this runs.
 		this.addExitItem(scrollEl);
-		if (kind === "brush" || kind === "icon" || kind === "gm-icon")
+		if (
+			kind === "brush" ||
+			kind === "icon" ||
+			kind === "gm-icon" ||
+			kind === "token"
+		)
 			this.addEraserItem(scrollEl);
 		if (kind === "icon" || kind === "gm-icon") this.addMoveItem(scrollEl);
 		switch (kind) {
@@ -251,6 +276,12 @@ export class Toolbar {
 			case "border":
 				this.hooks.populateBorderDrawer(scrollEl);
 				break;
+			case "token":
+				this.hooks.populateTokenDrawer(scrollEl);
+				break;
+			case "tools":
+				this.hooks.populateToolsDrawer(scrollEl);
+				break;
 			case "layers":
 				this.hooks.populateLayersDrawer(scrollEl);
 				break;
@@ -259,10 +290,10 @@ export class Toolbar {
 
 	/** Returns to default mode without undoing any already-completed edits. */
 	private addExitItem(scrollEl: HTMLElement): void {
-		const { previewEl } = createDrawerItem(scrollEl, "Exit", () =>
+		const { previewEl } = createDrawerItem(scrollEl, "Close", () =>
 			this.deactivate(),
 		);
-		setIcon(previewEl, "log-out");
+		setIcon(previewEl, "x");
 		previewEl.addClass("is-danger");
 	}
 

@@ -1,3 +1,5 @@
+default_install_hook_types: [pre-commit, commit-msg]
+
 repos:
   - repo: local
     hooks:
@@ -6,15 +8,24 @@ repos:
         entry: npm run typecheck
         language: system
         pass_filenames: false
+        stages: [pre-commit]
 
       - id: lint
         name: eslint
         entry: npm run lint
         language: system
         pass_filenames: false
+        stages: [pre-commit]
 
       - id: format-check
         name: prettier format check
         entry: npm run format:check
         language: system
         pass_filenames: false
+        stages: [pre-commit]
+
+      - id: conventional-commit-message
+        name: conventional commit message
+        entry: node scripts/check-commit-msg.mjs
+        language: system
+        stages: [commit-msg]
