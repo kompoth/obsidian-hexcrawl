@@ -7,7 +7,12 @@ import {
 	setIcon,
 	TFolder,
 } from "obsidian";
-import type { HexCoord, HexcrawlBlockParams, HexNoteData } from "../types";
+import type {
+	HexCoord,
+	HexcrawlBlockParams,
+	HexHitTest,
+	HexNoteData,
+} from "../types";
 import {
 	gridBoundingBox,
 	hexCenter,
@@ -28,6 +33,7 @@ import { PathTool } from "./PathTool";
 import { BorderTool } from "./BorderTool";
 import { TokensTool } from "./TokensTool";
 import { TerrainLayer } from "./TerrainLayer";
+import { HexHighlight } from "./HexHighlight";
 import { IconsLayer } from "./IconsLayer";
 import { GmIconsLayer } from "./GmIconsLayer";
 import { UndoManager } from "./UndoManager";
@@ -111,9 +117,15 @@ export class HexMapRenderer extends MarkdownRenderChild {
 	private borderTool: BorderTool;
 	private tokensTool: TokensTool;
 	private terrainLayer: TerrainLayer;
+	private hexHighlight: HexHighlight;
 	private iconsLayer: IconsLayer;
 	private gmIconsLayer: GmIconsLayer;
 	private undoManager = new UndoManager();
+	/** Screen point -> (q, r) hex, for every tool/layer that used to find this via
+	 *  elementFromPoint + a real per-hex element — a closure (not a bound method) so it's valid
+	 *  to hand to another constructor before `terrainLayer` itself is assigned below. */
+	private hexAt: HexHitTest = (clientX, clientY) =>
+		this.terrainLayer.hexAt(clientX, clientY);
 
 	constructor(
 		private app: App,
@@ -151,11 +163,15 @@ export class HexMapRenderer extends MarkdownRenderChild {
 			populateToolsDrawer: (scrollEl) => this.populateToolsDrawer(scrollEl),
 			populateLayersDrawer: (scrollEl) => this.populateLayersDrawer(scrollEl),
 		});
+		this.terrainLayer = new TerrainLayer(params);
+		this.hexHighlight = new HexHighlight(params);
 		this.pathTool = new PathTool(
 			app,
 			params,
 			() => this.toolbar.refreshDrawer(),
 			this.undoManager,
+			this.hexAt,
+			this.hexHighlight,
 		);
 		this.borderTool = new BorderTool(
 			app,
@@ -168,19 +184,24 @@ export class HexMapRenderer extends MarkdownRenderChild {
 			params,
 			() => this.toolbar.refreshDrawer(),
 			this.undoManager,
+			this.hexAt,
+			this.hexHighlight,
 		);
-		this.terrainLayer = new TerrainLayer(params);
 		this.iconsLayer = new IconsLayer(
 			app,
 			params,
 			(fromQ, fromR, toQ, toR) =>
 				void this.moveIconField("hex-icon", fromQ, fromR, toQ, toR),
+			this.hexAt,
+			this.hexHighlight,
 		);
 		this.gmIconsLayer = new GmIconsLayer(
 			app,
 			params,
 			(fromQ, fromR, toQ, toR) =>
 				void this.moveIconField("hex-gm-icon", fromQ, fromR, toQ, toR),
+			this.hexAt,
+			this.hexHighlight,
 		);
 	}
 
@@ -320,6 +341,9 @@ export class HexMapRenderer extends MarkdownRenderChild {
 
 		// Tokens mount after everything else, including the border overlay, per the spec.
 		this.tokensTool.mount(viewportEl, gutter, totalSize);
+
+		// Mounted last of all so the drag drop-target outline always paints on top.
+		this.hexHighlight.mount(viewportEl);
 
 		if (showCoords)
 			this.renderAxisLabels(
@@ -595,62 +619,54 @@ export class HexMapRenderer extends MarkdownRenderChild {
 	 */
 	private handleClick(e: PointerEvent): void {
 		// e.target isn't usable here: clipEl holds pointer capture (for dragging),
-		// which retargets it to clipEl itself — an ancestor of every hex/path, so
-		// closest() on it can never find them. elementFromPoint isn't affected.
+		// which retargets it to clipEl itself — an ancestor of every path/border line, so
+		// closest() on it can never find them. elementFromPoint isn't affected. Terrain has
+		// no element of its own to find this way anymore — hexAt() is math against the grid,
+		// not a DOM lookup, so it works regardless of what elementFromPoint returns.
 		const hit = document.elementFromPoint(e.clientX, e.clientY);
 		if (!hit) return;
+		const hex = this.terrainLayer.hexAt(e.clientX, e.clientY);
 
 		const activeTool = this.toolbar.activeTool;
 
 		if (activeTool === "path") {
-			this.pathTool.handleClick(hit);
+			this.pathTool.handleClick(hit, hex);
 			return;
 		}
 
 		if (activeTool === "border") {
-			this.borderTool.handleClick(hit, { x: e.clientX, y: e.clientY });
+			const clickWorld = this.terrainLayer.toWorld(e.clientX, e.clientY);
+			this.borderTool.handleClick(hit, clickWorld, hex);
 			return;
 		}
 
 		if (activeTool === "token") {
-			this.tokensTool.handleClick(hit);
+			this.tokensTool.handleClick(hex);
 			return;
 		}
 
 		if (activeTool) {
-			const hexEl = hit.closest(".hexcrawl-hex");
-			if (!(hexEl instanceof HTMLElement)) return;
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			if (!Number.isInteger(q) || !Number.isInteger(r)) return;
-			void this.runTool(q, r, activeTool, this.toolbar.drawerSelection);
+			if (!hex) return;
+			void this.runTool(hex.q, hex.r, activeTool, this.toolbar.drawerSelection);
 			return;
 		}
 
+		// A path/border line still carries data-note-path directly; prefer it over the
+		// underlying hex so clicking precisely on a line opens that line's note.
 		const el = hit.closest("[data-note-path]");
-		if (!el) return;
-
-		// A hex cell carries the attribute directly, and its own hexNotes entry always holds a
-		// live TFile — resolving through the grid coordinates rather than the (possibly stale,
-		// if the note was renamed since the last render) path string on the element itself.
-		const hexEl = el.closest(".hexcrawl-hex");
-		if (hexEl instanceof HTMLElement) {
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			const note =
-				Number.isInteger(q) && Number.isInteger(r)
-					? this.hexNotes.get(hexKey(q, r))
-					: undefined;
-			if (note) void this.app.workspace.getLeaf(true).openFile(note.file);
+		if (el) {
+			const notePath = el.getAttribute("data-note-path");
+			const file = notePath
+				? (this.pathTool.findFile(notePath) ??
+					this.borderTool.findFile(notePath))
+				: undefined;
+			if (file) void this.app.workspace.getLeaf(true).openFile(file);
 			return;
 		}
 
-		// Otherwise it's a path/border line — look up its live TFile via the owning tool's list.
-		const notePath = el.getAttribute("data-note-path");
-		const file = notePath
-			? (this.pathTool.findFile(notePath) ?? this.borderTool.findFile(notePath))
-			: undefined;
-		if (file) void this.app.workspace.getLeaf(true).openFile(file);
+		if (!hex) return;
+		const note = this.hexNotes.get(hexKey(hex.q, hex.r));
+		if (note) void this.app.workspace.getLeaf(true).openFile(note.file);
 	}
 
 	/**
@@ -666,13 +682,9 @@ export class HexMapRenderer extends MarkdownRenderChild {
 			this.strokeMutationPromises = [];
 		}
 
-		const hit = document.elementFromPoint(e.clientX, e.clientY);
-		if (!hit) return;
-		const hexEl = hit.closest(".hexcrawl-hex");
-		if (!(hexEl instanceof HTMLElement)) return;
-		const q = Number(hexEl.getAttribute("data-q"));
-		const r = Number(hexEl.getAttribute("data-r"));
-		if (!Number.isInteger(q) || !Number.isInteger(r)) return;
+		const hex = this.terrainLayer.hexAt(e.clientX, e.clientY);
+		if (!hex) return;
+		const { q, r } = hex;
 
 		const key = hexKey(q, r);
 		if (key === this.lastPaintedKey) return;

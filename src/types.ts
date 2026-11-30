@@ -87,6 +87,11 @@ export interface HexCoord {
 	r: number;
 }
 
+/** Converts a client-space point to the (q, r) hex under it, or null if outside the grid —
+ *  TerrainLayer's canvas has no `elementFromPoint`-able per-hex element, so every tool/layer
+ *  that used to find a hex that way takes one of these instead. */
+export type HexHitTest = (clientX: number, clientY: number) => HexCoord | null;
+
 export interface PathData {
 	/** The note this path came from, so clicking it can open that note — a live TFile rather
 	 *  than a path string, so it stays valid across an external rename/move. */

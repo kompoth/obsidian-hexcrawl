@@ -1,7 +1,13 @@
 import { App, normalizePath, setIcon, TFile, TFolder } from "obsidian";
-import type { HexcrawlBlockParams, TokenData } from "../types";
+import type {
+	HexCoord,
+	HexcrawlBlockParams,
+	HexHitTest,
+	TokenData,
+} from "../types";
 import { loadTokens, resolveTokenImageSrc } from "../dataLoaders";
 import { uniqueFileName } from "../naming";
+import type { HexHighlight } from "./HexHighlight";
 import { TokensLayer } from "./TokensLayer";
 import {
 	addDrawerPreviewImage,
@@ -28,6 +34,8 @@ export class TokensTool {
 		private params: HexcrawlBlockParams,
 		private refreshDrawer: () => void,
 		private undoManager: UndoManager,
+		hexAt: HexHitTest,
+		highlight: HexHighlight,
 	) {
 		this.layer = new TokensLayer(
 			app,
@@ -35,6 +43,8 @@ export class TokensTool {
 			(token) => void this.app.workspace.getLeaf(true).openFile(token.file),
 			(token, toQ, toR) => void this.setPosition(token, toQ, toR),
 			(token) => void this.setPosition(token, undefined, undefined),
+			hexAt,
+			highlight,
 		);
 	}
 
@@ -79,16 +89,12 @@ export class TokensTool {
 	}
 
 	/** Only meaningful while armed to place a token — any other click is ignored. */
-	handleClick(hit: Element): void {
+	handleClick(hex: HexCoord | null): void {
 		if (this.state.mode !== "placing") return;
-		const hexEl = hit.closest(".hexcrawl-hex");
-		if (!(hexEl instanceof HTMLElement)) return;
-		const q = Number(hexEl.getAttribute("data-q"));
-		const r = Number(hexEl.getAttribute("data-r"));
-		if (!Number.isInteger(q) || !Number.isInteger(r)) return;
+		if (!hex) return;
 		const token = this.state.token;
 		this.state = { mode: "idle" };
-		void this.setPosition(token, q, r);
+		void this.setPosition(token, hex.q, hex.r);
 		this.refreshDrawer();
 	}
 

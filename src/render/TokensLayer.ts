@@ -1,6 +1,12 @@
 import { App } from "obsidian";
-import type { HexcrawlBlockParams, TokenData } from "../types";
+import type {
+	HexCoord,
+	HexcrawlBlockParams,
+	HexHitTest,
+	TokenData,
+} from "../types";
 import { hexCenter, hexKey, hexSize } from "./hexGeometry";
+import type { HexHighlight } from "./HexHighlight";
 import { resolveTokenImageSrc } from "../dataLoaders";
 
 const TOKEN_SCALE = 0.8;
@@ -26,6 +32,7 @@ export class TokensLayer {
 	private el: HTMLElement | null = null;
 	private visible = true;
 	private eraseEnabled = false;
+	private gutter = 0;
 
 	constructor(
 		private app: App,
@@ -33,6 +40,8 @@ export class TokensLayer {
 		private onOpen: TokenOpenHandler,
 		private onMove: TokenMoveHandler,
 		private onErase: TokenEraseHandler,
+		private hexAt: HexHitTest,
+		private highlight: HexHighlight,
 	) {}
 
 	/** See IconsLayer.mount for why `totalSize` must be set explicitly. */
@@ -68,6 +77,7 @@ export class TokensLayer {
 		const el = this.el;
 		if (!el) return;
 		el.empty();
+		this.gutter = gutter;
 
 		const { orientation, stagger, hexSize: radius } = this.params;
 		const { w: hexW, h: hexH } = hexSize(radius, orientation);
@@ -176,18 +186,13 @@ export class TokensLayer {
 			const startX = e.clientX;
 			const startY = e.clientY;
 			let moved = false;
-			let hoverHex: HTMLElement | null = null;
+			let hover: HexCoord | null = null;
 
-			const highlight = (ev: PointerEvent) => {
-				const hit = document.elementFromPoint(ev.clientX, ev.clientY);
-				const hexEl = hit?.closest(".hexcrawl-hex");
-				const next = hexEl instanceof HTMLElement ? hexEl : null;
-				if (next !== hoverHex) {
-					hoverHex?.removeClass("hexcrawl-hex-drop-target");
-					hoverHex = next;
-					hoverHex?.addClass("hexcrawl-hex-drop-target");
-				}
-				return hoverHex;
+			const updateHighlight = (ev: PointerEvent) => {
+				const hit = this.hexAt(ev.clientX, ev.clientY);
+				if (hit) this.highlight.show(hit.q, hit.r, this.gutter);
+				else this.highlight.hide();
+				return hit;
 			};
 
 			const onMove = (ev: PointerEvent) => {
@@ -197,26 +202,23 @@ export class TokensLayer {
 						DRAG_THRESHOLD
 				)
 					moved = true;
-				if (moved) highlight(ev);
+				if (moved) hover = updateHighlight(ev);
 			};
 			const onUp = (ev: PointerEvent) => {
 				tokenEl.removeEventListener("pointermove", onMove);
 				tokenEl.removeEventListener("pointerup", onUp);
 				tokenEl.removeClass("is-dragging");
-				const hexEl = moved ? highlight(ev) : null;
-				hexEl?.removeClass("hexcrawl-hex-drop-target");
+				if (moved) hover = updateHighlight(ev);
+				this.highlight.hide();
 
 				if (!moved) {
 					if (this.eraseEnabled) this.onErase(token);
 					else this.onOpen(token);
 					return;
 				}
-				if (!hexEl) return;
-				const toQ = Number(hexEl.getAttribute("data-q"));
-				const toR = Number(hexEl.getAttribute("data-r"));
-				if (!Number.isInteger(toQ) || !Number.isInteger(toR)) return;
-				if (toQ === token.q && toR === token.r) return;
-				this.onMove(token, toQ, toR);
+				if (!hover) return;
+				if (hover.q === token.q && hover.r === token.r) return;
+				this.onMove(token, hover.q, hover.r);
 			};
 			tokenEl.addEventListener("pointermove", onMove);
 			tokenEl.addEventListener("pointerup", onUp);

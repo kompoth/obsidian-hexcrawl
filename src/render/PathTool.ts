@@ -2,11 +2,13 @@ import { App, normalizePath, Notice, setIcon, TFile, TFolder } from "obsidian";
 import type {
 	HexCoord,
 	HexcrawlBlockParams,
+	HexHitTest,
 	Palette,
 	PathData,
 } from "../types";
 import { loadPaths } from "../dataLoaders";
 import { uniqueFileName } from "../naming";
+import type { HexHighlight } from "./HexHighlight";
 import { PathLayer } from "./PathLayer";
 import { applyPathPreviewStyle } from "./pathStyle";
 import { createDrawerItem, renderDrawerEmpty } from "./Toolbar";
@@ -62,8 +64,10 @@ export class PathTool {
 		private params: HexcrawlBlockParams,
 		private refreshDrawer: () => void,
 		private undoManager: UndoManager,
+		hexAt: HexHitTest,
+		highlight: HexHighlight,
 	) {
-		this.layer = new PathLayer(params);
+		this.layer = new PathLayer(params, hexAt, highlight);
 	}
 
 	load(folder: TFolder | null): void {
@@ -143,7 +147,7 @@ export class PathTool {
 		);
 	}
 
-	handleClick(hit: Element): void {
+	handleClick(hit: Element, hex: HexCoord | null): void {
 		const state = this.state;
 
 		// Clicking a different path's line always (re)selects it for editing,
@@ -170,11 +174,8 @@ export class PathTool {
 		}
 
 		if (state.mode === "drawing") {
-			const hexEl = hit.closest(".hexcrawl-hex");
-			if (!(hexEl instanceof HTMLElement)) return;
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			if (!Number.isInteger(q) || !Number.isInteger(r)) return;
+			if (!hex) return;
+			const { q, r } = hex;
 			const edge = state.prependNext
 				? state.hexes[0]
 				: state.hexes[state.hexes.length - 1];
@@ -188,14 +189,10 @@ export class PathTool {
 		}
 
 		if (state.mode === "editing" && state.pendingEnd) {
-			const hexEl = hit.closest(".hexcrawl-hex");
-			if (!(hexEl instanceof HTMLElement)) return;
-			const q = Number(hexEl.getAttribute("data-q"));
-			const r = Number(hexEl.getAttribute("data-r"));
-			if (!Number.isInteger(q) || !Number.isInteger(r)) return;
+			if (!hex) return;
 			const at = state.pendingEnd === "start" ? 0 : state.path.hexes.length;
 			state.pendingEnd = null;
-			void this.insertPathPoint(state.path, at, q, r);
+			void this.insertPathPoint(state.path, at, hex.q, hex.r);
 			this.refreshDrawer();
 		}
 	}

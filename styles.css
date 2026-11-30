@@ -85,15 +85,12 @@
 	-webkit-user-drag: none;
 }
 
-.hexcrawl-hex {
+/* The "you'd drop here" outline shared by every drag gesture (icon/GM-icon move, token move,
+   path-point drag) — repositioned to whichever hex is under the pointer rather than one real
+   element per hex, since TerrainLayer paints onto a canvas now. */
+.hexcrawl-hex-highlight {
 	position: absolute;
-	background: var(--background-primary);
-	border: 1px solid var(--background-modifier-border);
-	cursor: default;
-}
-
-.hexcrawl-hex-configured {
-	cursor: pointer;
+	pointer-events: none;
 }
 
 .hexcrawl-hex-pointy {
