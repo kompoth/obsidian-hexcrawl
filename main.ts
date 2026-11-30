@@ -21,7 +21,9 @@ export default class HexcrawlPlugin extends Plugin {
 				el.createEl("pre", { text: `hexcrawl: ${result.error}` });
 				return;
 			}
-			new HexMapRenderer(this.app, el, result.value, ctx).render();
+			const renderer = new HexMapRenderer(this.app, el, result.value, ctx);
+			ctx.addChild(renderer);
+			renderer.render();
 		});
 	}
 

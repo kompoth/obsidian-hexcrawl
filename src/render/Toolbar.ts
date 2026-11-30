@@ -11,6 +11,7 @@ export type ToolKind =
 	| "path"
 	| "border"
 	| "token"
+	| "tools"
 	| "layers";
 
 /** What's currently picked in the drawer: the eraser, a named palette/icon value, or (Icon/GM
@@ -27,19 +28,23 @@ const TOOLS: { kind: ToolKind; icon: string; label: string }[] = [
 	{ kind: "path", icon: "route", label: "Path" },
 	{ kind: "border", icon: "fence", label: "Border" },
 	{ kind: "token", icon: "user-round", label: "Token" },
+	{ kind: "tools", icon: "wrench", label: "Tools" },
 	{ kind: "layers", icon: "layers", label: "Layers" },
 ];
 
-/** Bottom-drawer preview+label item; shared by every tool's drawer content, including the Path tool's. */
+/** Bottom-drawer preview+label item; shared by every tool's drawer content, including the Path
+ *  tool's. `tooltip` defaults to `label` — pass a longer explanation to override it. */
 export function createDrawerItem(
 	scrollEl: HTMLElement,
 	label: string,
 	onSelect: () => void = () => {},
+	tooltip: string = label,
 ): { itemEl: HTMLElement; previewEl: HTMLElement } {
 	const itemEl = scrollEl.createDiv({
 		cls: "hexcrawl-drawer-item",
 		attr: { role: "button", tabindex: "0" },
 	});
+	setTooltip(itemEl, tooltip);
 	const previewEl = itemEl.createDiv({ cls: "hexcrawl-drawer-item-preview" });
 	itemEl.createDiv({ cls: "hexcrawl-drawer-item-label", text: label });
 
@@ -74,17 +79,20 @@ export function renderDrawerEmpty(scrollEl: HTMLElement, text: string): void {
 	scrollEl.createDiv({ cls: "hexcrawl-drawer-empty", text });
 }
 
-/** A drawer item that toggles on/off (an eye/eye-off icon) instead of single-selecting like `createDrawerItem`. */
+/** A drawer item that toggles on/off (an eye/eye-off icon) instead of single-selecting like
+ *  `createDrawerItem`. `tooltip` defaults to `label`. */
 export function createDrawerToggleItem(
 	scrollEl: HTMLElement,
 	label: string,
 	isOn: () => boolean,
 	onToggle: () => void,
+	tooltip: string = label,
 ): void {
 	const itemEl = scrollEl.createDiv({
 		cls: "hexcrawl-drawer-item",
 		attr: { role: "button", tabindex: "0" },
 	});
+	setTooltip(itemEl, tooltip);
 	const previewEl = itemEl.createDiv({ cls: "hexcrawl-drawer-item-preview" });
 	itemEl.createDiv({ cls: "hexcrawl-drawer-item-label", text: label });
 
@@ -119,6 +127,8 @@ interface ToolbarHooks {
 	populateBorderDrawer: (scrollEl: HTMLElement) => void;
 	/** Delegate for populating the Token tool's own drawer content. */
 	populateTokenDrawer: (scrollEl: HTMLElement) => void;
+	/** Delegate for populating the Tools tool's own drawer content. */
+	populateToolsDrawer: (scrollEl: HTMLElement) => void;
 	/** Delegate for populating the Layers tool's own drawer content. */
 	populateLayersDrawer: (scrollEl: HTMLElement) => void;
 }
@@ -268,6 +278,9 @@ export class Toolbar {
 				break;
 			case "token":
 				this.hooks.populateTokenDrawer(scrollEl);
+				break;
+			case "tools":
+				this.hooks.populateToolsDrawer(scrollEl);
 				break;
 			case "layers":
 				this.hooks.populateLayersDrawer(scrollEl);

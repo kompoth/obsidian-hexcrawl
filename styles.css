@@ -379,6 +379,63 @@
 	text-overflow: ellipsis;
 }
 
+.hexcrawl-loading-overlay {
+	position: absolute;
+	inset: 0;
+	z-index: 2;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	background: var(--background-primary);
+	opacity: 0.6;
+	cursor: wait;
+}
+
+.hexcrawl-loading-overlay[hidden] {
+	display: none;
+}
+
+.hexcrawl-loading-spinner svg {
+	width: 32px;
+	height: 32px;
+	color: var(--text-muted);
+	animation: hexcrawl-spin 0.8s linear infinite;
+}
+
+.hexcrawl-loading-progress {
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.hexcrawl-loading-progress[hidden] {
+	display: none;
+}
+
+.hexcrawl-loading-cancel {
+	padding: 4px 10px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-normal);
+	background-color: var(--interactive-normal);
+	border-radius: var(--radius-s);
+	cursor: pointer;
+}
+
+.hexcrawl-loading-cancel:hover {
+	background-color: var(--interactive-hover);
+}
+
+.hexcrawl-loading-cancel[hidden] {
+	display: none;
+}
+
+@keyframes hexcrawl-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
 .hexcrawl-axis-label {
 	position: absolute;
 	transform: translate(-50%, -50%);

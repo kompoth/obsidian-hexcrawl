@@ -1,8 +1,10 @@
 import {
 	App,
 	MarkdownPostProcessorContext,
+	MarkdownRenderChild,
 	normalizePath,
 	Platform,
+	setIcon,
 	TFolder,
 } from "obsidian";
 import type { HexCoord, HexcrawlBlockParams, HexNoteData } from "../types";
@@ -15,7 +17,12 @@ import {
 import { loadHexNotes } from "../dataLoaders";
 import { resolveIconsFolder } from "../palette";
 import { setupPanAndZoom } from "./PanZoom";
-import { createDrawerToggleItem, Toolbar } from "./Toolbar";
+import {
+	createDrawerItem,
+	createDrawerToggleItem,
+	renderDrawerEmpty,
+	Toolbar,
+} from "./Toolbar";
 import type { DrawerSelection, ToolKind } from "./Toolbar";
 import { PathTool } from "./PathTool";
 import { BorderTool } from "./BorderTool";
@@ -61,7 +68,19 @@ function isPaintSelection(
 	return !("move" in selection);
 }
 
-export class HexMapRenderer {
+/** How many items a cancellable batch operation (bucket fill, out-of-bounds cleanup) runs
+ *  concurrently before checking whether the user hit Cancel. */
+const CANCEL_CHECK_BATCH_SIZE = 10;
+
+/** Flips to true when the user hits the overlay's Cancel button, or the block is torn down
+ *  (file closed, source edited) mid-operation. Checked between batches, not per item — an
+ *  already-started batch's file I/O can't be aborted, so cancelling only stops scheduling
+ *  further batches. */
+interface CancelToken {
+	cancelled: boolean;
+}
+
+export class HexMapRenderer extends MarkdownRenderChild {
 	private folder: TFolder | null = null;
 	private hexNotes = new Map<string, HexNoteData>();
 	/** Hex keys with a note-creation currently in flight, so a double-click on the same
@@ -73,6 +92,19 @@ export class HexMapRenderer {
 	/** Mutations from the current brush drag-stroke, collected so the whole stroke undoes
 	 *  as one step instead of one step per hex. */
 	private strokeMutationPromises: Promise<FieldMutation | null>[] = [];
+	/** Whether the Tools drawer's cleanup action is at its "Confirm Delete" step. */
+	private toolsConfirmCleanup = false;
+	/** Overlay shown over the map while a multi-note mutation (bucket fill, out-of-bounds
+	 *  cleanup) is in flight — blocks input and signals that something's happening. */
+	private loadingOverlayEl: HTMLElement | null = null;
+	/** Optional "done/total" line below the spinner — set by whichever operation can report
+	 *  granular progress (currently just the out-of-bounds cleanup's deletion step). */
+	private loadingProgressEl: HTMLElement | null = null;
+	/** The overlay's Cancel button — shown only while a cancellable batch operation is running. */
+	private loadingCancelEl: HTMLElement | null = null;
+	/** The cancel token for whichever batch operation is currently running, if any — set by
+	 *  withBusy() for the duration of its call. */
+	private activeCancelToken: CancelToken | null = null;
 
 	private toolbar: Toolbar;
 	private pathTool: PathTool;
@@ -89,11 +121,13 @@ export class HexMapRenderer {
 		private params: HexcrawlBlockParams,
 		private ctx: MarkdownPostProcessorContext,
 	) {
+		super(container);
 		this.toolbar = new Toolbar(app, params, {
 			onToolChange: () => {
 				this.pathTool.reset();
 				this.borderTool.reset();
 				this.tokensTool.reset();
+				this.toolsConfirmCleanup = false;
 			},
 			onDrawerSelectionChange: (selection) => {
 				const moveActive = !!selection && "move" in selection;
@@ -114,6 +148,7 @@ export class HexMapRenderer {
 				this.borderTool.populateDrawer(scrollEl),
 			populateTokenDrawer: (scrollEl) =>
 				this.tokensTool.populateDrawer(scrollEl),
+			populateToolsDrawer: (scrollEl) => this.populateToolsDrawer(scrollEl),
 			populateLayersDrawer: (scrollEl) => this.populateLayersDrawer(scrollEl),
 		});
 		this.pathTool = new PathTool(
@@ -147,6 +182,14 @@ export class HexMapRenderer {
 			(fromQ, fromR, toQ, toR) =>
 				void this.moveIconField("hex-gm-icon", fromQ, fromR, toQ, toR),
 		);
+	}
+
+	/** Fires when `container` is detached from the preview (file closed, switched to source
+	 *  mode and the block's text edited, etc.) — called by Obsidian via the MarkdownRenderChild
+	 *  base once it notices, so a running batch operation doesn't keep mutating notes for a
+	 *  map the user has already left. */
+	onunload(): void {
+		this.cancelActiveOperation();
 	}
 
 	render(): void {
@@ -208,6 +251,38 @@ export class HexMapRenderer {
 		clipEl.addEventListener("keydown", (e) => this.handleUndoRedoKey(e));
 		const viewportEl = clipEl.createDiv({ cls: "hexcrawl-viewport" });
 		this.toolbar.mount(clipEl);
+
+		this.loadingOverlayEl = clipEl.createDiv({
+			cls: "hexcrawl-loading-overlay",
+		});
+		this.loadingOverlayEl.hidden = true;
+		this.loadingOverlayEl.addEventListener("pointerdown", (e) =>
+			e.stopPropagation(),
+		);
+		this.loadingOverlayEl.addEventListener("wheel", (e) => e.stopPropagation());
+		setIcon(
+			this.loadingOverlayEl.createDiv({ cls: "hexcrawl-loading-spinner" }),
+			"loader-2",
+		);
+		this.loadingProgressEl = this.loadingOverlayEl.createDiv({
+			cls: "hexcrawl-loading-progress",
+		});
+		this.loadingProgressEl.hidden = true;
+		this.loadingCancelEl = this.loadingOverlayEl.createDiv({
+			cls: "hexcrawl-loading-cancel",
+			attr: { role: "button", tabindex: "0" },
+			text: "Cancel",
+		});
+		this.loadingCancelEl.hidden = true;
+		this.loadingCancelEl.addEventListener("click", () =>
+			this.cancelActiveOperation(),
+		);
+		this.loadingCancelEl.addEventListener("keydown", (e: KeyboardEvent) => {
+			if (e.key === "Enter" || e.key === " ") {
+				e.preventDefault();
+				this.cancelActiveOperation();
+			}
+		});
 
 		const gutter = showCoords ? Math.max(MIN_GUTTER, radius * 0.6) : 0;
 		const bbox = gridBoundingBox(cols, rows, orientation, radius, stagger);
@@ -349,6 +424,168 @@ export class HexMapRenderer {
 				() => layer.setVisible(!layer.isVisible),
 			);
 		});
+	}
+
+	/** Hex notes whose hex-q/hex-r fall outside the grid's current cols/rows — e.g. left behind
+	 *  after the grid was resized smaller. */
+	private outOfBoundsHexes(): {
+		key: string;
+		q: number;
+		r: number;
+		note: HexNoteData;
+	}[] {
+		const { cols, rows } = this.params;
+		const result: { key: string; q: number; r: number; note: HexNoteData }[] =
+			[];
+		for (const [key, note] of this.hexNotes) {
+			const [q, r] = key.split(",").map(Number);
+			if (q < 0 || q >= cols || r < 0 || r >= rows)
+				result.push({ key, q, r, note });
+		}
+		return result;
+	}
+
+	/** Tools tool's drawer: a single cleanup action, with a Keep/Confirm Delete step since it's
+	 *  destructive (deletes notes outright, unlike every other tool's reversible field edits,
+	 *  and isn't on the undo stack — the empty-state line below Confirm Delete explains why). */
+	private populateToolsDrawer(scrollEl: HTMLElement): void {
+		const outOfBounds = this.outOfBoundsHexes();
+
+		if (this.toolsConfirmCleanup) {
+			const { previewEl: keepPreview } = createDrawerItem(
+				scrollEl,
+				"Keep",
+				() => {
+					this.toolsConfirmCleanup = false;
+					this.toolbar.refreshDrawer();
+				},
+			);
+			setIcon(keepPreview, "x");
+
+			const { previewEl: confirmPreview } = createDrawerItem(
+				scrollEl,
+				"Confirm Delete",
+				() => {
+					this.toolsConfirmCleanup = false;
+					void this.removeHexNotes(outOfBounds);
+				},
+			);
+			setIcon(confirmPreview, "trash-2");
+			confirmPreview.addClass("is-danger");
+
+			renderDrawerEmpty(
+				scrollEl,
+				this.getTrashOption() === "none"
+					? "Permanent delete is on, so this cannot be undone."
+					: "Not undoable here. Restore manually from trash if needed.",
+			);
+			return;
+		}
+
+		if (outOfBounds.length === 0) {
+			renderDrawerEmpty(scrollEl, "No hexes outside the map");
+			return;
+		}
+
+		const { previewEl } = createDrawerItem(
+			scrollEl,
+			`Remove ${outOfBounds.length} Out-of-Bounds Hex${outOfBounds.length === 1 ? "" : "es"}`,
+			() => {
+				this.toolsConfirmCleanup = true;
+				this.toolbar.refreshDrawer();
+			},
+		);
+		setIcon(previewEl, "trash-2");
+	}
+
+	/**
+	 * Permanently deletes the given hex notes via Obsidian's own trash (system trash, local
+	 * .trash/ folder, or permanent delete, per the user's vault settings). Not pushed onto
+	 * this plugin's undo stack — there's no API to reconstruct a trashed file afterward
+	 * short of keeping its full content in memory, which doesn't scale to a large cleanup.
+	 */
+	private async removeHexNotes(
+		entries: { key: string; q: number; r: number; note: HexNoteData }[],
+	): Promise<void> {
+		if (entries.length === 0) return;
+		await this.withBusy(async (token) => {
+			let deleted = 0;
+			this.setLoadingProgress(`0/${entries.length}`);
+			await this.runCancellable(entries, token, async (e) => {
+				await this.app.fileManager.trashFile(e.note.file);
+				this.hexNotes.delete(e.key);
+				this.terrainLayer.updateHex(e.q, e.r, undefined);
+				this.iconsLayer.updateHex(e.q, e.r, undefined);
+				this.gmIconsLayer.updateHex(e.q, e.r, undefined);
+				deleted++;
+				this.setLoadingProgress(`${deleted}/${entries.length}`);
+			});
+		});
+	}
+
+	/** Obsidian's vault-wide trash preference — undocumented in the public API but commonly
+	 *  read this way; falls back to "system" (Obsidian's own default) if unavailable. */
+	private getTrashOption(): "local" | "system" | "none" {
+		const value = (
+			this.app.vault as unknown as { getConfig(key: string): unknown }
+		).getConfig("trashOption");
+		return value === "local" || value === "system" || value === "none"
+			? value
+			: "system";
+	}
+
+	/** Shows the loading overlay (and, if `cancellable`, its Cancel button) only once `fn` has
+	 *  been running for a bit, so a quick mutation (a handful of hexes) doesn't flash a spinner
+	 *  that's gone before it can be read. Hands `fn` a cancel token meant to be checked between
+	 *  batches of work — see runCancellable(). */
+	private async withBusy<T>(
+		fn: (token: CancelToken) => Promise<T>,
+		cancellable = true,
+	): Promise<T> {
+		const token: CancelToken = { cancelled: false };
+		this.activeCancelToken = token;
+		const timer = window.setTimeout(() => {
+			if (this.loadingOverlayEl) this.loadingOverlayEl.hidden = false;
+			if (this.loadingCancelEl) this.loadingCancelEl.hidden = !cancellable;
+		}, 150);
+		try {
+			return await fn(token);
+		} finally {
+			window.clearTimeout(timer);
+			if (this.activeCancelToken === token) this.activeCancelToken = null;
+			if (this.loadingOverlayEl) this.loadingOverlayEl.hidden = true;
+			if (this.loadingCancelEl) this.loadingCancelEl.hidden = true;
+			this.setLoadingProgress(null);
+		}
+	}
+
+	/** Sets (or hides, if `null`) the "done/total" line below the loading spinner. */
+	private setLoadingProgress(text: string | null): void {
+		if (!this.loadingProgressEl) return;
+		this.loadingProgressEl.hidden = text === null;
+		if (text !== null) this.loadingProgressEl.setText(text);
+	}
+
+	/** Cancels whichever withBusy() operation is currently running, if any — called from the
+	 *  overlay's Cancel button, or from onunload() when the block goes away mid-operation.
+	 *  Can't un-start already-dispatched file I/O, so this only stops scheduling further
+	 *  batches of work. */
+	private cancelActiveOperation(): void {
+		if (this.activeCancelToken) this.activeCancelToken.cancelled = true;
+	}
+
+	/** Runs `fn` over `items` in concurrent batches, checking `token` between batches so a
+	 *  cancel stops scheduling further work — an already-dispatched batch still runs to
+	 *  completion, since vault file I/O can't be aborted mid-flight. */
+	private async runCancellable<I>(
+		items: I[],
+		token: CancelToken,
+		fn: (item: I) => Promise<void>,
+	): Promise<void> {
+		for (let i = 0; i < items.length; i += CANCEL_CHECK_BATCH_SIZE) {
+			if (token.cancelled) return;
+			await Promise.all(items.slice(i, i + CANCEL_CHECK_BATCH_SIZE).map(fn));
+		}
 	}
 
 	/**
@@ -511,7 +748,8 @@ export class HexMapRenderer {
 				if (!selection.erase) await this.bucketFill(q, r, selection.value);
 				break;
 			case "layers":
-				break; // Layers tool has no per-hex click effect.
+			case "tools":
+				break; // Neither tool has a per-hex click effect.
 			default:
 				activeTool satisfies never;
 		}
@@ -540,13 +778,19 @@ export class HexMapRenderer {
 			}
 		}
 
-		const mutations = (
-			await Promise.all(
-				region.map((cell) =>
-					this.writeHexField(cell.q, cell.r, "hex-terrain", value),
-				),
-			)
-		).filter((m): m is FieldMutation => m !== null);
+		const mutations: FieldMutation[] = [];
+		await this.withBusy((token) =>
+			this.runCancellable(region, token, async (cell) => {
+				const m = await this.writeHexField(
+					cell.q,
+					cell.r,
+					"hex-terrain",
+					value,
+				);
+				if (m) mutations.push(m);
+			}),
+		);
+		// Pushed even on a partial (cancelled) fill, so whatever did get painted is still undoable.
 		if (mutations.length > 0)
 			this.undoManager.push(this.makeFieldAction(mutations));
 	}
